@@ -15,6 +15,9 @@ export function toErrorState(e: unknown): ActionState {
   if (e instanceof Error) {
     if (e.name === "ForbiddenError" || e.name === "WorkflowError" || e.name === "BudgetExceededError") return { error: e.message };
     if (e.message.startsWith("Arquivo")) return { error: e.message };
+    // Mensagens de regra de negócio das tarefas de IA (já em português e seguras para o usuário)
+    if (/^(Planejamento|Pauta|Este planejamento|Aguarde|Escolha|Escreva|Só é possível|A IA|A resposta|O orçamento)/.test(e.message)) return { error: e.message };
+    if (e.name === "AiRefusalError") return { error: e.message };
   }
   console.error(e);
   return { error: "Não foi possível concluir a ação. Tente novamente." };

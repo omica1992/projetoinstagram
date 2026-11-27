@@ -9,8 +9,8 @@ Avaliação técnica completa: https://claude.ai/artifact/CxNb16z4J84UKKpGjJpHfx
 | --- | --- | --- |
 | 1 · Sprint 0 | Estrutura, modelo de dados completo, login com 7 perfis, clientes, base de conhecimento, identidade visual (cores e fontes), documentos, 15 Skills versionadas, Dashboard com alertas reais, consumo de IA, rotina diária de alertas | ✅ |
 | 1 · etapa 2 | Biblioteca visual (logos, elementos, templates, fontes, designs aprovados/rejeitados), banco de imagens com pastas, busca, favoritas e tags por IA (Vision, em segundo plano), banco de referências, storage local ou S3/R2 | ✅ |
-| 1 · etapa 3 | Orquestrador com subagentes, leitura de PDFs, planejamento mensal com IA, chat, edição/teste de Skills | próxima |
-| 1 · etapa 4 | Kanban, geração de copies/roteiros em lote, aprovação e feedback | |
+| 1 · etapa 3 | Planejamento mensal com subagentes (estratégia, datas, concorrentes, conteúdo, revisão), calendário mês/semana/lista, edição e regeneração por campo, chat do planejamento, aprovação → produção, leitura de PDF/DOCX pela IA, edição/teste/publicação de Skills | ✅ |
+| 1 · etapa 4 | Kanban, geração de copies/roteiros em lote, aprovação e feedback, chat geral com ferramentas | próxima |
 | 2 – 4 | Designs editáveis, vídeo, tendências, concorrentes, agendamento, métricas | |
 
 ## Estrutura
@@ -62,6 +62,8 @@ pnpm dev:worker
 
 ## IA
 
+A chave da Claude API vai na variável de ambiente `ANTHROPIC_API_KEY` (nunca no código). Na nuvem do Claude Code, ela é cadastrada nas configurações do ambiente **projetoinstagram**.
+
 Sem `ANTHROPIC_API_KEY` (ou com `AI_MOCK=true`), a IA roda em **modo simulado**: as execuções são registradas, mas nada é enviado ao Claude e não há custo.
 Com a chave configurada e `AI_MOCK=false`, as tarefas usam a Claude API com structured outputs, cache de prompt e o modelo definido por tarefa (Configurações → Modelo padrão por tarefa).
 
@@ -78,5 +80,7 @@ pnpm test
 ```bash
 pnpm smoke
 ```
+
+`pnpm smoke:plan` testa o fluxo do planejamento (geração com subagentes, regeneração, chat, aprovação, leitura de documentos).
 
 `pnpm test` roda os testes unitários (permissões, isolamento, fluxo, alertas, custos, Skills). `pnpm smoke` roda a integração com o banco (contexto do cliente, execução de IA simulada, orçamento, rotina de alertas).

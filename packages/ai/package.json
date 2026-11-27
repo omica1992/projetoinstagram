@@ -13,6 +13,7 @@
     "@mibia/db": "workspace:*",
     "gray-matter": "4.0.3",
     "zod": "4.1.13",
-    "@mibia/storage": "workspace:*"
+    "@mibia/storage": "workspace:*",
+    "mammoth": "1.13.0"
   }
 }

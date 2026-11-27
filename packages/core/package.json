@@ -4,9 +4,15 @@
   "private": true,
   "main": "src/index.ts",
   "types": "src/index.ts",
-  "scripts": { "typecheck": "tsc --noEmit" },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@mibia/db": "workspace:*",
     "zod": "4.1.13"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./planning": "./src/planning.ts"
   }
 }

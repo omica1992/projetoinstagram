@@ -15,7 +15,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "db:deploy": "prisma migrate deploy --schema packages/db/prisma/schema.prisma",
-    "smoke": "tsx --env-file=.env scripts/smoke-ai.ts"
+    "smoke": "tsx --env-file=.env scripts/smoke-ai.ts",
+    "smoke:plan": "tsx --env-file=.env scripts/smoke-planning.ts"
   },
   "devDependencies": {
     "typescript": "5.9.3",

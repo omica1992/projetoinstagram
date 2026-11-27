@@ -17,8 +17,9 @@ export async function enqueueAiJob(job: AiJob): Promise<boolean> {
   if (process.env.AI_QUEUE_ENABLED === "false") return false;
   try {
     aiQueue ??= new Queue(QUEUES.ai, { connection: connection() });
+    // Planejamento usa modelo avançado: não repete sozinho para não gastar duas vezes
     await aiQueue.add(job.name, job.data, {
-      attempts: 3,
+      attempts: job.name === "PLAN_GENERATION" ? 1 : 3,
       backoff: { type: "exponential", delay: 30_000 },
       removeOnComplete: 500,
       removeOnFail: 1000,

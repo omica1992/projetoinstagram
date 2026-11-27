@@ -164,6 +164,10 @@ model ClientDocument {
   // Texto extraído / resumo gerado pela IA para uso no contexto
   extractedText String?
   summary     String?
+  keyFacts    String[] @default([])
+  // Leitura pela IA: PENDING → DONE | ERROR | SKIPPED (formato sem leitura automática)
+  aiStatus    String   @default("PENDING")
+  aiError     String?
   uploadedById String?
   createdAt   DateTime @default(now())
 
@@ -339,6 +343,7 @@ model ContentPlan {
   config    Json       @default("{}")
   // Resumo estratégico gerado (pilares, distribuição, justificativas)
   strategy  Json?
+  generationError String?
   approvedAt DateTime?
   approvedById String?
   createdAt DateTime   @default(now())
@@ -762,6 +767,7 @@ model ChatThread {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   clientId  String?  // null = chat geral
   client    Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  planId    String?  // chat dentro de um planejamento
   title     String
   createdAt DateTime @default(now())
 

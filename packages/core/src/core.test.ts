@@ -103,3 +103,32 @@ describe("alertas", () => {
     expect(ok).toEqual([]);
   });
 });
+
+import { distributeDates, eligibleDates, funnelCounts, isDateInMonth, planConfigSchema } from "./planning";
+
+describe("planejamento", () => {
+  it("distribui as publicações nos dias escolhidos do mês", () => {
+    const dates = distributeDates(2026, 12, 12, [1, 3, 5]);
+    expect(dates).toHaveLength(12);
+    for (const d of dates) {
+      expect(isDateInMonth(d, 2026, 12)).toBe(true);
+      expect([1, 3, 5]).toContain(new Date(d + "T00:00:00Z").getUTCDay());
+    }
+    expect(new Set(dates).size).toBe(12);
+    expect(eligibleDates(2026, 2, [0])).toHaveLength(4);
+  });
+  it("converte o funil em quantidades que somam o total", () => {
+    expect(funnelCounts(12, { top: 50, middle: 30, bottom: 20 })).toEqual({ TOP: 6, MIDDLE: 4, BOTTOM: 2 });
+    const c = funnelCounts(7, { top: 33, middle: 33, bottom: 34 });
+    expect(c.TOP + c.MIDDLE + c.BOTTOM).toBe(7);
+  });
+  it("exige funil somando 100%", () => {
+    const r = planConfigSchema.safeParse({ frequency: 8, formats: ["FEED"], funnel: { top: 50, middle: 30, bottom: 30 }, objectives: ["ALCANCE"], weekdays: [1] });
+    expect(r.success).toBe(false);
+  });
+  it("valida datas do mês", () => {
+    expect(isDateInMonth("2026-02-29", 2026, 2)).toBe(false);
+    expect(isDateInMonth("2026-12-31", 2026, 12)).toBe(true);
+    expect(isDateInMonth("2027-01-01", 2026, 12)).toBe(false);
+  });
+});

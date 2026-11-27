@@ -16,4 +16,7 @@ export async function actorForUser(userId: string): Promise<ActorContext> {
 
 /** Nomes das filas compartilhadas entre web e worker. */
 export const QUEUES = { automations: "automations", ai: "ai-tasks" } as const;
-export type AiJob = { name: "IMAGE_TAGGING"; data: { assetId: string; userId: string } };
+export type AiJob =
+  | { name: "IMAGE_TAGGING"; data: { assetId: string; userId: string } }
+  | { name: "DOCUMENT_READING"; data: { documentId: string; userId: string } }
+  | { name: "PLAN_GENERATION"; data: { planId: string; userId: string } };

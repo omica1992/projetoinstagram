@@ -8,11 +8,11 @@ import { initialState, type ActionState } from "@/lib/action-state";
  * (formulários com `action={...}` no React 19 são resetados após o envio, inclusive em erro).
  * `resetOnSuccess` limpa o formulário apenas quando a ação dá certo (ex.: upload).
  */
-export function useServerForm(
-  fn: (prev: ActionState, formData: FormData) => Promise<ActionState>,
+export function useServerForm<S extends ActionState = ActionState>(
+  fn: (prev: S, formData: FormData) => Promise<S>,
   opts: { resetOnSuccess?: boolean } = {},
 ) {
-  const [state, dispatch, pending] = useActionState(fn, initialState);
+  const [state, dispatch, pending] = useActionState<S, FormData>(fn as (prev: Awaited<S>, fd: FormData) => Promise<S>, initialState as Awaited<S>);
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {

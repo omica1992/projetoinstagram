@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { z } from "zod";
-import { prisma } from "@mibia/db";
+import { prisma, type SkillVersion } from "@mibia/db";
 import { assertCan, costUsd, MODEL_TIERS, type ActorContext, type ModelTier } from "@mibia/core";
 import { buildClientContext } from "./context";
 import { renderSkillInstructions, type ContextBlock } from "./skills";
@@ -52,6 +52,8 @@ export interface StructuredTaskRequest<T> {
   mock: () => T;
   parentRunId?: string;
   maxTokens?: number;
+  /** Usa estas versões específicas (ex.: rascunho em teste) em vez das versões ativas. */
+  skillVersionIds?: string[];
 }
 
 export interface StructuredTaskResult<T> {
@@ -70,6 +72,12 @@ function getClient(): Anthropic {
 
 export function isMockMode(): boolean {
   return process.env.AI_MOCK === "true" || !process.env.ANTHROPIC_API_KEY;
+}
+
+/** Pausa artificial no modo simulado (deixa as telas de "gerando…" testáveis). */
+async function mockDelay() {
+  const ms = Number(process.env.AI_MOCK_DELAY_MS ?? 0);
+  if (ms > 0) await new Promise((r) => setTimeout(r, ms));
 }
 
 async function resolveModel(agencyId: string, task: string, fallbackTier: ModelTier) {
@@ -109,12 +117,21 @@ export async function runStructuredTask<T>(req: StructuredTaskRequest<T>): Promi
   assertCan(actor.role, "ai.use");
   await assertWithinBudget(actor.agencyId, req.clientId);
 
-  const skills = await prisma.skill.findMany({
-    where: { agencyId: actor.agencyId, slug: { in: req.skillSlugs }, active: true },
-    include: { activeVersion: true },
-    orderBy: { slug: "asc" }, // ordem fixa → prefixo de prompt estável
-  });
-  const versions = skills.flatMap((s) => (s.activeVersion ? [{ skill: s, version: s.activeVersion }] : []));
+  let versions: { skill: { name: string; slug: string }; version: SkillVersion }[];
+  if (req.skillVersionIds?.length) {
+    const rows = await prisma.skillVersion.findMany({
+      where: { id: { in: req.skillVersionIds }, skill: { agencyId: actor.agencyId } },
+      include: { skill: true },
+    });
+    versions = rows.sort((a, b) => a.skill.slug.localeCompare(b.skill.slug)).map((v) => ({ skill: v.skill, version: v }));
+  } else {
+    const skills = await prisma.skill.findMany({
+      where: { agencyId: actor.agencyId, slug: { in: req.skillSlugs }, active: true },
+      include: { activeVersion: true },
+      orderBy: { slug: "asc" }, // ordem fixa → prefixo de prompt estável
+    });
+    versions = skills.flatMap((s) => (s.activeVersion ? [{ skill: s, version: s.activeVersion }] : []));
+  }
   const firstTier = (versions[0]?.version.defaultModelTier ?? "STANDARD") as ModelTier;
   const { model, effort } = await resolveModel(actor.agencyId, req.task, firstTier);
 
@@ -150,6 +167,7 @@ export async function runStructuredTask<T>(req: StructuredTaskRequest<T>): Promi
 
   try {
     if (mocked) {
+      await mockDelay();
       data = req.schema.parse(req.mock());
     } else {
       const system: Anthropic.TextBlockParam[] = [

@@ -149,12 +149,16 @@ export async function buildClientContext(
     const docs = await prisma.clientDocument.findMany({
       where: { clientId },
       orderBy: { createdAt: "asc" },
-      select: { title: true, summary: true, extractedText: true },
+      select: { title: true, summary: true, keyFacts: true, extractedText: true },
     });
     if (docs.length) {
       sections.push(
         "## Documentos institucionais",
-        ...docs.map((d) => `### ${d.title}\n${d.summary ?? d.extractedText?.slice(0, 4000) ?? "(sem texto extraído)"}`),
+        ...docs.map(
+          (d) =>
+            `### ${d.title}\n${d.summary ?? d.extractedText?.slice(0, 4000) ?? "(ainda não lido)"}` +
+            (d.keyFacts.length ? `\nFatos-chave:\n${d.keyFacts.map((f) => `- ${f}`).join("\n")}` : ""),
+        ),
       );
     }
   }

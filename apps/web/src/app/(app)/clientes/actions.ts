@@ -10,6 +10,8 @@ import { requireUser } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 import { toErrorState, type ActionState } from "@/lib/action-state";
 import { deleteFileByKey, saveClientFile } from "@/lib/storage";
+import { enqueueAiJob } from "@/lib/queue";
+import { readableKind } from "@mibia/ai";
 
 async function loadOwnedClient(clientId: string) {
   const user = await requireUser();
@@ -156,8 +158,9 @@ export async function uploadDocumentAction(clientId: string, _: ActionState, for
     }
     for (const file of files) {
       const saved = await saveClientFile(clientId, "documents", file);
-      // Texto simples já entra no contexto; PDFs e Office são lidos pela IA na etapa 3 (leitura de documentos)
+      // Texto simples já entra no contexto; a IA lê PDF, DOCX e texto e gera resumo + fatos-chave em segundo plano
       const extractedText = TEXT_TYPES.includes(saved.mimeType) ? saved.bytes.toString("utf8").slice(0, 200_000) : null;
+      const readable = readableKind(saved.mimeType) !== null;
       const doc = await prisma.clientDocument.create({
         data: {
           clientId,
@@ -166,13 +169,15 @@ export async function uploadDocumentAction(clientId: string, _: ActionState, for
           mimeType: saved.mimeType,
           sizeBytes: saved.size,
           extractedText,
+          aiStatus: readable ? "PENDING" : "SKIPPED",
           uploadedById: user.id,
         },
       });
+      if (readable) await enqueueAiJob({ name: "DOCUMENT_READING", data: { documentId: doc.id, userId: user.id } });
       await audit(user, "client.document.upload", "ClientDocument", doc.id, { title: file.name }, clientId);
     }
     revalidatePath(`/clientes/${clientId}/documentos`);
-    return { ok: true, message: `${files.length} arquivo(s) enviado(s).` };
+    return { ok: true, message: `${files.length} arquivo(s) enviado(s). A IA vai ler os documentos compatíveis.` };
   } catch (e) {
     return toErrorState(e);
   }
@@ -186,5 +191,16 @@ export async function deleteDocumentAction(clientId: string, documentId: string)
   await prisma.clientDocument.delete({ where: { id: doc.id } });
   await deleteFileByKey(doc.fileKey);
   await audit(user, "client.document.delete", "ClientDocument", doc.id, { title: doc.title }, clientId);
+  revalidatePath(`/clientes/${clientId}/documentos`);
+}
+
+export async function rereadDocumentAction(clientId: string, documentId: string) {
+  const { user } = await loadOwnedClient(clientId);
+  assertCan(user.role, "knowledge.write");
+  assertCan(user.role, "ai.use");
+  const doc = await prisma.clientDocument.findFirst({ where: { id: documentId, clientId } });
+  if (!doc || !readableKind(doc.mimeType)) return;
+  await prisma.clientDocument.update({ where: { id: doc.id }, data: { aiStatus: "PENDING", aiError: null } });
+  await enqueueAiJob({ name: "DOCUMENT_READING", data: { documentId: doc.id, userId: user.id } });
   revalidatePath(`/clientes/${clientId}/documentos`);
 }

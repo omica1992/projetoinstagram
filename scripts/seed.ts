@@ -29,6 +29,9 @@ const MODEL_ROUTES: { task: string; model: string; effort: string }[] = [
   { task: "REVIEW", model: "claude-haiku-5-5", effort: "low" },
   { task: "CLASSIFICATION", model: "claude-haiku-5-5", effort: "low" },
   { task: "IMAGE_TAGGING", model: "claude-haiku-5-5", effort: "low" },
+  { task: "DOCUMENT_READING", model: "claude-sonnet-5-5", effort: "low" },
+  { task: "COMPETITOR_ANALYSIS", model: "claude-sonnet-5-5", effort: "medium" },
+  { task: "SKILL_TEST", model: "claude-sonnet-5-5", effort: "medium" },
 ];
 
 const AUTOMATIONS = [

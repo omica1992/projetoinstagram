@@ -7,7 +7,7 @@
 import { Queue, Worker, type ConnectionOptions } from "bullmq";
 import { prisma } from "@mibia/db";
 import { actorForUser, QUEUES, type AiJob } from "@mibia/core";
-import { tagImageAsset } from "@mibia/ai";
+import { generatePlan, readClientDocument, tagImageAsset } from "@mibia/ai";
 import { runDailyAlerts } from "./jobs/daily-alerts";
 
 const redisUrl = new URL(process.env.REDIS_URL ?? "redis://localhost:6379");
@@ -63,6 +63,14 @@ const aiWorker = new Worker(
         const actor = await actorForUser(data.userId);
         const result = await tagImageAsset(actor, data.assetId);
         return result;
+      }
+      case "DOCUMENT_READING": {
+        const actor = await actorForUser(data.userId);
+        return readClientDocument(actor, data.documentId);
+      }
+      case "PLAN_GENERATION": {
+        const actor = await actorForUser(data.userId);
+        return generatePlan(actor, data.planId);
       }
       default:
         throw new Error(`Tarefa de IA desconhecida: ${name}`);
