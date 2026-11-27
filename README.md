@@ -1,0 +1,77 @@
+# Marketing IA — Mibia Digital
+
+Central de marketing inteligente para administrar a operação de vários clientes, com o Claude (Anthropic) como agente central.
+Avaliação técnica completa: https://claude.ai/artifact/CxNb16z4J84UKKpGjJpHfx
+
+## Status
+
+| Fase | Entrega | Situação |
+| --- | --- | --- |
+| 1 · Sprint 0 | Estrutura, modelo de dados completo, login com 7 perfis, clientes, base de conhecimento, identidade visual (cores e fontes), documentos, 15 Skills versionadas, Dashboard com alertas reais, consumo de IA, rotina diária de alertas | ✅ |
+| 1 · etapa 2 | Logos e biblioteca visual, banco de imagens com tags por IA, referências, storage S3/R2 | próxima |
+| 1 · etapa 3 | Orquestrador com subagentes, leitura de PDFs, planejamento mensal com IA, chat, edição/teste de Skills | |
+| 1 · etapa 4 | Kanban, geração de copies/roteiros em lote, aprovação e feedback | |
+| 2 – 4 | Designs editáveis, vídeo, tendências, concorrentes, agendamento, métricas | |
+
+## Estrutura
+
+```
+apps/
+  web/        Next.js 15 (App Router) — interface e server actions
+  worker/     BullMQ — rotinas agendadas e jobs assíncronos
+packages/
+  db/         Prisma + PostgreSQL — schema de todas as fases
+  core/       Regras de negócio: permissões, isolamento por cliente, fluxo do Kanban, alertas, preços
+  ai/         Skills (Markdown), montador de contexto do cliente, execução de tarefas no Claude
+    skills/   As 15 Skills iniciais (seção 12.3 da especificação)
+scripts/      seed e testes de integração
+```
+
+## Como rodar localmente
+
+Requisitos: Node 22, pnpm 10, PostgreSQL 16 e Redis 7 (ou `docker compose up -d`).
+
+```bash
+cp .env.example .env
+```
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm db:migrate
+```
+
+```bash
+pnpm db:seed
+```
+
+```bash
+pnpm dev
+```
+
+Acesse http://localhost:3000 com `admin@mibia.local` / `mibia123` (troque a senha em produção definindo `SEED_ADMIN_PASSWORD` antes do seed).
+
+Em outro terminal, as rotinas agendadas:
+
+```bash
+pnpm dev:worker
+```
+
+## IA
+
+Sem `ANTHROPIC_API_KEY` (ou com `AI_MOCK=true`), a IA roda em **modo simulado**: as execuções são registradas, mas nada é enviado ao Claude e não há custo.
+Com a chave configurada e `AI_MOCK=false`, as tarefas usam a Claude API com structured outputs, cache de prompt e o modelo definido por tarefa (Configurações → Modelo padrão por tarefa).
+
+## Testes
+
+```bash
+pnpm test
+```
+
+```bash
+pnpm smoke
+```
+
+`pnpm test` roda os testes unitários (permissões, isolamento, fluxo, alertas, custos, Skills). `pnpm smoke` roda a integração com o banco (contexto do cliente, execução de IA simulada, orçamento, rotina de alertas).

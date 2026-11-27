@@ -1,0 +1,818 @@
+// Modelo de dados do Módulo de Marketing Inteligente — Mibia Digital
+//
+// Regras gerais:
+// - Todo registro de negócio pertence a uma agência (agencyId) e, quando aplicável,
+//   a um cliente (clientId). As consultas passam sempre por esse escopo (ver @mibia/core).
+// - Conteúdos são versionados (ContentVersion); nada aprovado é sobrescrito.
+// - Toda ação relevante gera AuditLog; toda chamada de IA gera AiRun.
+// - O schema já cobre as 4 fases; as tabelas das fases futuras ficam vazias até lá.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────── Acesso ───────────────────────────────
+
+model Agency {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+
+  users       User[]
+  clients     Client[]
+  skills      Skill[]
+  aiRuns      AiRun[]
+  auditLogs   AuditLog[]
+  modelRoutes ModelRoute[]
+  budgets     AiBudget[]
+  automations Automation[]
+  alerts      Alert[]
+}
+
+enum Role {
+  ADMIN
+  STRATEGIST
+  SOCIAL_MEDIA
+  DESIGNER
+  VIDEO_EDITOR
+  REVIEWER
+  CLIENT_APPROVER
+}
+
+model User {
+  id           String   @id @default(cuid())
+  agencyId     String
+  agency       Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  // Para CLIENT_APPROVER (e, opcionalmente, para restringir equipe): clientes que pode ver
+  clientAccess UserClientAccess[]
+  sessions     Session[]
+
+  assignedContents Content[]        @relation("ContentAssignee")
+  createdContents  Content[]        @relation("ContentCreator")
+  comments         Comment[]
+  approvals        Approval[]
+  feedbacks        Feedback[]
+  chatThreads      ChatThread[]
+}
+
+model UserClientAccess {
+  userId   String
+  clientId String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client   Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@id([userId, clientId])
+}
+
+model Session {
+  id        String   @id // token aleatório (hash armazenado)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ─────────────────────────────── Clientes ───────────────────────────────
+
+enum ClientStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+model Client {
+  id        String       @id @default(cuid())
+  agencyId  String
+  agency    Agency       @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  name      String
+  segment   String?
+  status    ClientStatus @default(ACTIVE)
+  // Frequência contratada (publicações por mês) — usada nos alertas
+  contractedPostsPerMonth Int?
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  profile       ClientProfile?
+  brand         BrandIdentity?
+  documents     ClientDocument[]
+  assets        Asset[]
+  assetFolders  AssetFolder[]
+  references    Reference[]
+  competitors   Competitor[]
+  plans         ContentPlan[]
+  contents      Content[]
+  preferences   ClientPreference[]
+  socialAccounts SocialAccount[]
+  trends        Trend[]
+  userAccess    UserClientAccess[]
+  aiRuns        AiRun[]
+  alerts        Alert[]
+  chatThreads   ChatThread[]
+  videoProjects VideoProject[]
+  budgets       AiBudget[]
+
+  @@index([agencyId])
+}
+
+// Base de conhecimento estruturada (seção 4.1). Campos de lista em JSON para flexibilidade.
+model ClientProfile {
+  clientId           String   @id
+  client             Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  businessDescription String?
+  productsServices   String?
+  differentiators    String?
+  region             String?
+  website            String?
+  socialLinks        Json     @default("[]") // [{network, url}]
+  marketingGoals     String?
+  positioning        String?
+  targetAudience     String?
+  personas           Json     @default("[]") // [{name, description, pains, desires}]
+  toneOfVoice        String?
+  language           String?
+  recommendedWords   String[] @default([])
+  forbiddenWords     String[] @default([])
+  communicationRestrictions String?
+  objections         String?
+  currentOffers      String?
+  mainCompetitors    String?
+  updatedAt          DateTime @updatedAt
+}
+
+model ClientDocument {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  title       String
+  fileKey     String   // caminho no storage
+  mimeType    String
+  sizeBytes   Int
+  // Texto extraído / resumo gerado pela IA para uso no contexto
+  extractedText String?
+  summary     String?
+  uploadedById String?
+  createdAt   DateTime @default(now())
+
+  @@index([clientId])
+}
+
+// Identidade visual (seção 4.2)
+model BrandIdentity {
+  clientId        String   @id
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  colors          Json     @default("[]") // [{name, hex, role: primary|secondary|accent|neutral}]
+  primaryFont     String?
+  secondaryFont   String?
+  photographicStyle String?
+  graphicStyle    String?
+  // Diretrizes visuais consolidadas (inclui o resultado das análises de referências pela IA)
+  visualGuidelines String?
+  updatedAt       DateTime @updatedAt
+}
+
+enum AssetKind {
+  LOGO
+  IMAGE
+  VIDEO
+  GRAPHIC_ELEMENT
+  TEXTURE
+  ICON
+  FRAME
+  TEMPLATE
+  FONT
+  APPROVED_DESIGN
+  REJECTED_DESIGN
+  OTHER
+}
+
+model AssetFolder {
+  id       String  @id @default(cuid())
+  clientId String
+  client   Client  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  name     String
+  parentId String?
+  assets   Asset[]
+}
+
+// Banco de imagens + biblioteca visual (4.2 e 4.3)
+model Asset {
+  id          String     @id @default(cuid())
+  clientId    String
+  client      Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  folderId    String?
+  folder      AssetFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  kind        AssetKind  @default(IMAGE)
+  title       String
+  fileKey     String
+  mimeType    String
+  sizeBytes   Int
+  width       Int?
+  height      Int?
+  tags        String[]   @default([])
+  // Gerado pela IA (visão): pessoas, produtos, ambientes, descrição
+  aiDescription String?
+  aiTags      String[]   @default([])
+  favorite    Boolean    @default(false)
+  usageCount  Int        @default(0)
+  lastUsedAt  DateTime?
+  createdAt   DateTime   @default(now())
+
+  @@index([clientId, kind])
+}
+
+enum ReferenceType {
+  IMAGE
+  VIDEO
+  POST_LINK
+  DESIGN
+  COPY
+  CAMPAIGN
+}
+
+// Banco de referências (4.4)
+model Reference {
+  id        String        @id @default(cuid())
+  clientId  String
+  client    Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  type      ReferenceType
+  title     String
+  url       String?
+  fileKey   String?
+  content   String?       // texto de copy de referência
+  theme     String?
+  format    String?
+  style     String?
+  notes     String?
+  aiAnalysis String?      // análise visual/textual feita pela IA
+  createdAt DateTime      @default(now())
+
+  @@index([clientId])
+}
+
+// Concorrentes (4.5) — Fase 3
+model Competitor {
+  id        String   @id @default(cuid())
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  name      String
+  website   String?
+  profiles  Json     @default("[]") // [{network, handle, url}]
+  notes     String?
+  aiAnalysis String?
+  createdAt DateTime @default(now())
+
+  posts CompetitorPost[]
+}
+
+model CompetitorPost {
+  id           String     @id @default(cuid())
+  competitorId String
+  competitor   Competitor @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+  network      String
+  url          String?
+  format       String?
+  caption      String?
+  hook         String?
+  theme        String?
+  publishedAt  DateTime?
+  // Métricas públicas apenas (likes, comments). Métricas privadas exigem acesso autorizado.
+  publicMetrics Json     @default("{}")
+  aboveAverage Boolean    @default(false)
+  createdAt    DateTime   @default(now())
+}
+
+// Preferências aprendidas (seção 18) — alimentadas por feedbacks e aprovações
+model ClientPreference {
+  id        String   @id @default(cuid())
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  category  String   // tom, linguagem, visual, temas, formato...
+  statement String   // ex.: "Evitar linguagem muito comercial em conteúdos de topo"
+  source    String   // FEEDBACK | MANUAL | AI_INSIGHT
+  weight    Int      @default(1) // reforçado a cada feedback semelhante
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([clientId, active])
+}
+
+// ─────────────────────────── Planejamento ───────────────────────────
+
+enum PlanStatus {
+  DRAFT
+  GENERATING
+  IN_REVIEW
+  APPROVED
+  ARCHIVED
+}
+
+model ContentPlan {
+  id        String     @id @default(cuid())
+  clientId  String
+  client    Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  year      Int
+  month     Int        // 1-12
+  status    PlanStatus @default(DRAFT)
+  // Configuração da seção 5.2 (frequência, formatos, funil, objetivos, temas, CTA, restrições...)
+  config    Json       @default("{}")
+  // Resumo estratégico gerado (pilares, distribuição, justificativas)
+  strategy  Json?
+  approvedAt DateTime?
+  approvedById String?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  contents  Content[]
+  calendarEvents CalendarEvent[]
+
+  @@unique([clientId, year, month])
+}
+
+model CalendarEvent {
+  id       String       @id @default(cuid())
+  planId   String
+  plan     ContentPlan  @relation(fields: [planId], references: [id], onDelete: Cascade)
+  date     DateTime
+  title    String
+  kind     String       // COMMEMORATIVE | SEASONAL | CAMPAIGN | EVENT
+  relevance String?
+}
+
+// ─────────────────────────── Conteúdo / Kanban ───────────────────────────
+
+enum ContentFormat {
+  FEED
+  CAROUSEL
+  REELS
+  STORIES
+  PHOTO
+}
+
+enum FunnelStage {
+  TOP
+  MIDDLE
+  BOTTOM
+}
+
+// Status do planejamento + colunas do Kanban (6.1)
+enum ContentStatus {
+  IDEA          // no planejamento, ainda não aprovado
+  COPY
+  DESIGN
+  VALIDATION
+  APPROVED
+  TO_SCHEDULE
+  DONE
+  ARCHIVED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model Content {
+  id          String        @id @default(cuid())
+  clientId    String
+  client      Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  planId      String?
+  plan        ContentPlan?  @relation(fields: [planId], references: [id], onDelete: SetNull)
+  title       String        // título interno
+  theme       String?
+  plannedDate DateTime?
+  format      ContentFormat
+  objective   String?       // alcance, autoridade, engajamento, conversão
+  funnelStage FunnelStage?
+  contentType String?       // educativo, institucional, comercial, autoridade, relacionamento
+  status      ContentStatus @default(IDEA)
+  priority    Priority      @default(MEDIUM)
+  position    Int           @default(0) // ordem dentro da coluna do Kanban
+  assigneeId  String?
+  assignee    User?         @relation("ContentAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?         @relation("ContentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  thumbnailKey String?
+  currentVersionId String?  @unique
+  currentVersion   ContentVersion? @relation("CurrentVersion", fields: [currentVersionId], references: [id])
+  archivedAt  DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  versions    ContentVersion[] @relation("ContentVersions")
+  comments    Comment[]
+  approvals   Approval[]
+  feedbacks   Feedback[]
+  designs     Design[]
+  scheduledPosts ScheduledPost[]
+  attachments ContentAttachment[]
+
+  @@index([clientId, status])
+  @@index([plannedDate])
+}
+
+// Cada alteração de briefing/copy/roteiro gera uma versão (regras 1, 3 e 8)
+model ContentVersion {
+  id          String   @id @default(cuid())
+  contentId   String
+  content     Content  @relation("ContentVersions", fields: [contentId], references: [id], onDelete: Cascade)
+  number      Int
+  // Estrutura da seção 5.4: hook, abordagem, mensagem central, CTA, justificativa,
+  // slides (carrossel), roteiro (reels), telas (stories), legenda, hashtags...
+  body        Json
+  source      String   // HUMAN | AI
+  aiRunId     String?
+  createdById String?
+  changeNote  String?
+  createdAt   DateTime @default(now())
+
+  currentOf   Content? @relation("CurrentVersion")
+
+  @@unique([contentId, number])
+}
+
+model ContentAttachment {
+  id        String   @id @default(cuid())
+  contentId String
+  content   Content  @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  title     String
+  fileKey   String
+  mimeType  String
+  createdAt DateTime @default(now())
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  contentId String
+  content   Content  @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body      String
+  createdAt DateTime @default(now())
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+}
+
+model Approval {
+  id         String           @id @default(cuid())
+  contentId  String
+  content    Content          @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  versionId  String?
+  decidedById String
+  decidedBy  User             @relation(fields: [decidedById], references: [id], onDelete: Cascade)
+  decision   ApprovalDecision
+  note       String?
+  createdAt  DateTime         @default(now())
+}
+
+// Motivos de rejeição (seção 18)
+enum FeedbackReason {
+  TONE_OF_VOICE
+  TOO_COMMERCIAL
+  GENERIC
+  INCORRECT_INFO
+  VISUAL_IDENTITY
+  LACK_OF_CREATIVITY
+  REPETITIVE
+  OTHER
+}
+
+model Feedback {
+  id        String         @id @default(cuid())
+  contentId String
+  content   Content        @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  target    String         // COPY | DESIGN | SCRIPT | PLAN_ITEM
+  reason    FeedbackReason
+  detail    String?
+  authorId  String
+  author    User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  // Preferência derivada (preenchida quando a IA consolida o feedback)
+  preferenceId String?
+  createdAt DateTime       @default(now())
+}
+
+// ─────────────────────────── Design (Fase 2) ───────────────────────────
+
+model Design {
+  id        String   @id @default(cuid())
+  contentId String
+  content   Content  @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  name      String
+  width     Int
+  height    Int
+  // Cena editável em camadas (JSON do editor) — nunca apenas imagem achatada
+  scene     Json
+  previewKey String?
+  isSelected Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ─────────────────────────── Vídeo (Fase 2) ───────────────────────────
+
+model VideoProject {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  contentId   String?
+  title       String
+  sourceKey   String
+  transcript  Json?    // palavras com timestamps
+  // Lista de edições (EDL) proposta pela IA e aprovada pelo usuário
+  edl         Json     @default("[]")
+  previewKey  String?
+  outputKey   String?
+  status      String   @default("UPLOADED")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ─────────────────────────── Tendências (Fase 3) ───────────────────────────
+
+model Trend {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  title       String
+  description String
+  sourceUrl   String?
+  sourceName  String?
+  infoDate    DateTime?
+  relevance   Int      // 0-100
+  connection  String?
+  approach    String?
+  format      ContentFormat?
+  hook        String?
+  cta         String?
+  status      String   @default("NEW") // NEW | USED | DISMISSED
+  createdAt   DateTime @default(now())
+}
+
+// ─────────────────────── Agendamento e métricas (Fase 4) ───────────────────────
+
+model SocialAccount {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  network     String   // INSTAGRAM | FACEBOOK | LINKEDIN | TIKTOK
+  handle      String
+  externalId  String?
+  // Token criptografado — nunca em texto puro
+  tokenEncrypted String?
+  tokenExpiresAt DateTime?
+  connected   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  posts ScheduledPost[]
+}
+
+enum PostStatus {
+  PENDING
+  SCHEDULED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+  CANCELED
+}
+
+model ScheduledPost {
+  id          String        @id @default(cuid())
+  contentId   String
+  content     Content       @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  accountId   String
+  account     SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  scheduledAt DateTime
+  status      PostStatus    @default(PENDING)
+  publishedAt DateTime?
+  externalUrl String?
+  externalId  String?
+  error       String?
+  attempts    Int           @default(0)
+  createdAt   DateTime      @default(now())
+
+  metrics PostMetric[]
+}
+
+model PostMetric {
+  id          String        @id @default(cuid())
+  postId      String
+  post        ScheduledPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  collectedAt DateTime      @default(now())
+  reach       Int?
+  impressions Int?
+  likes       Int?
+  comments    Int?
+  shares      Int?
+  saves       Int?
+  views       Int?
+  retention   Float?
+  clicks      Int?
+  engagement  Float?
+  raw         Json          @default("{}")
+}
+
+// ─────────────────────────── IA: Skills, execuções, custos ───────────────────────────
+
+enum SkillGroup {
+  STRATEGY
+  CREATION
+  VISUAL
+  QUALITY
+}
+
+model Skill {
+  id          String       @id @default(cuid())
+  agencyId    String
+  agency      Agency       @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  slug        String
+  name        String
+  group       SkillGroup
+  active      Boolean      @default(true)
+  activeVersionId String?  @unique
+  activeVersion   SkillVersion? @relation("ActiveSkillVersion", fields: [activeVersionId], references: [id])
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  versions    SkillVersion[] @relation("SkillVersions")
+
+  @@unique([agencyId, slug])
+}
+
+// Estrutura obrigatória da seção 12.3
+model SkillVersion {
+  id              String   @id @default(cuid())
+  skillId         String
+  skill           Skill    @relation("SkillVersions", fields: [skillId], references: [id], onDelete: Cascade)
+  version         Int
+  description     String   // 1. identificação/finalidade
+  expertise       String   // 2. especialidade
+  requiredContext String[] // 3. blocos de contexto do cliente
+  methodology     String   // 4. metodologia (Markdown)
+  qualityCriteria String[] // 5
+  constraints     String[] // 6
+  outputFormat    String   // 7. descrição do formato
+  outputSchema    Json?    // 7. JSON Schema para structured outputs
+  allowedTools    String[] // 8
+  examples        Json     @default("[]") // 9. [{input, output}]
+  validationRules String[] // 10
+  defaultModelTier String  @default("STANDARD") // ADVANCED | STANDARD | FAST
+  status          String   @default("DRAFT") // DRAFT | PUBLISHED | RETIRED
+  changeNote      String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  activeOf        Skill?   @relation("ActiveSkillVersion")
+  runs            AiRunSkill[]
+
+  @@unique([skillId, version])
+}
+
+// Modelo padrão por tarefa (11.4 / 15.1)
+model ModelRoute {
+  id        String @id @default(cuid())
+  agencyId  String
+  agency    Agency @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  task      String // PLAN_GENERATION, COPY_GENERATION, CLASSIFICATION, CHAT, ...
+  model     String // id do modelo Claude
+  effort    String @default("medium")
+
+  @@unique([agencyId, task])
+}
+
+model AiBudget {
+  id         String  @id @default(cuid())
+  agencyId   String
+  agency     Agency  @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  clientId   String?
+  client     Client? @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  monthlyUsd Float
+  hardLimit  Boolean @default(true)
+}
+
+// Registro de cada chamada/execução de IA (auditoria + consumo, seções 13 e 15)
+model AiRun {
+  id           String   @id @default(cuid())
+  agencyId     String
+  agency       Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  clientId     String?
+  client       Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  userId       String?
+  task         String
+  model        String
+  status       String   // SUCCESS | ERROR
+  prompt       String?  // comando do usuário (auditoria)
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  cacheReadTokens  Int  @default(0)
+  cacheWriteTokens Int  @default(0)
+  costUsd      Float    @default(0)
+  durationMs   Int      @default(0)
+  mocked       Boolean  @default(false)
+  error        String?
+  parentRunId  String?  // subagentes apontam para a execução principal
+  createdAt    DateTime @default(now())
+
+  skills AiRunSkill[]
+
+  @@index([agencyId, createdAt])
+  @@index([clientId, createdAt])
+}
+
+model AiRunSkill {
+  runId          String
+  skillVersionId String
+  run            AiRun        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  skillVersion   SkillVersion @relation(fields: [skillVersionId], references: [id], onDelete: Cascade)
+
+  @@id([runId, skillVersionId])
+}
+
+// ─────────────────────────── Chat ───────────────────────────
+
+model ChatThread {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId  String?  // null = chat geral
+  client    Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  title     String
+  createdAt DateTime @default(now())
+
+  messages ChatMessage[]
+}
+
+model ChatMessage {
+  id        String     @id @default(cuid())
+  threadId  String
+  thread    ChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  role      String     // user | assistant
+  content   Json
+  aiRunId   String?
+  createdAt DateTime   @default(now())
+}
+
+// ─────────────────────── Alertas, automações, auditoria ───────────────────────
+
+model Alert {
+  id         String   @id @default(cuid())
+  agencyId   String
+  agency     Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  clientId   String?
+  client     Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  kind       String   // NO_RECENT_POSTS, NO_PLAN_NEXT_WEEK, LATE_CONTENT, ...
+  severity   String   // INFO | WARNING | CRITICAL
+  message    String
+  data       Json     @default("{}")
+  resolvedAt DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([agencyId, resolvedAt])
+}
+
+model Automation {
+  id        String   @id @default(cuid())
+  agencyId  String
+  agency    Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  kind      String   // DAILY_ALERTS, WEEKLY_TRENDS, MONTHLY_REPORT, ...
+  cron      String
+  enabled   Boolean  @default(true)
+  lastRunAt DateTime?
+
+  @@unique([agencyId, kind])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  agencyId  String
+  agency    Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  userId    String?
+  clientId  String?
+  action    String   // content.create, content.approve, ai.command, post.schedule...
+  entity    String
+  entityId  String?
+  data      Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([agencyId, createdAt])
+  @@index([entity, entityId])
+}
