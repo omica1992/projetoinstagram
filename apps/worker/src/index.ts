@@ -6,6 +6,8 @@
  */
 import { Queue, Worker, type ConnectionOptions } from "bullmq";
 import { prisma } from "@mibia/db";
+import { actorForUser, QUEUES, type AiJob } from "@mibia/core";
+import { tagImageAsset } from "@mibia/ai";
 import { runDailyAlerts } from "./jobs/daily-alerts";
 
 const redisUrl = new URL(process.env.REDIS_URL ?? "redis://localhost:6379");
@@ -15,7 +17,7 @@ const connection: ConnectionOptions = {
   password: redisUrl.password || undefined,
 };
 
-const QUEUE = "automations";
+const QUEUE = QUEUES.automations;
 const queue = new Queue(QUEUE, { connection });
 
 async function syncSchedules() {
@@ -51,6 +53,25 @@ const worker = new Worker(
 
 worker.on("failed", (job, err) => console.error(`[worker] job ${job?.name} falhou:`, err.message));
 
+// Tarefas de IA em segundo plano (concorrência limitada para respeitar limites da API)
+const aiWorker = new Worker(
+  QUEUES.ai,
+  async (job) => {
+    const { name, data } = job as unknown as AiJob;
+    switch (name) {
+      case "IMAGE_TAGGING": {
+        const actor = await actorForUser(data.userId);
+        const result = await tagImageAsset(actor, data.assetId);
+        return result;
+      }
+      default:
+        throw new Error(`Tarefa de IA desconhecida: ${name}`);
+    }
+  },
+  { connection, concurrency: Number(process.env.AI_CONCURRENCY ?? 3) },
+);
+aiWorker.on("failed", (job, err) => console.error(`[worker] IA ${job?.name} falhou (tentativa ${job?.attemptsMade}):`, err.message));
+
 syncSchedules()
   .then(() => console.log("[worker] aguardando jobs…"))
   .catch((e) => {
@@ -60,6 +81,7 @@ syncSchedules()
 
 async function shutdown() {
   await worker.close();
+  await aiWorker.close();
   await queue.close();
   await prisma.$disconnect();
   process.exit(0);

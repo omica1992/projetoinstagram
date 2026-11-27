@@ -9,7 +9,8 @@
 import { z } from "zod";
 import { prisma } from "@mibia/db";
 import type { ActorContext } from "@mibia/core";
-import { buildClientContext, runStructuredTask } from "@mibia/ai";
+import { buildClientContext, runStructuredTask, tagImageAsset } from "@mibia/ai";
+import { buildClientKey, getStorage } from "@mibia/storage";
 import { runDailyAlerts } from "../apps/worker/src/jobs/daily-alerts";
 
 process.env.AI_MOCK = "true";
@@ -61,6 +62,22 @@ async function main() {
   check(open > 0, `rotina diária criou alertas (${first.created} novos, ${open} abertos)`);
   const second = await runDailyAlerts(actor.agencyId);
   check(second.created === 0, "rodar de novo não duplica alertas");
+
+  // Banco de imagens: análise por IA grava descrição e tags
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  const key = buildClientKey(client.id, "images", "vitrine de paes.png");
+  await getStorage().put(key, png, "image/png");
+  const asset = await prisma.asset.create({ data: { clientId: client.id, kind: "IMAGE", title: "vitrine de paes", fileKey: key, mimeType: "image/png", sizeBytes: png.length } });
+  await tagImageAsset(actor, asset.id);
+  const tagged = await prisma.asset.findUniqueOrThrow({ where: { id: asset.id } });
+  check(tagged.aiStatus === "DONE" && tagged.aiTags.includes("vitrine") && tagged.aiDescription, "imagem analisada: descrição e tags gravadas");
+  const ctxAssets = await buildClientContext(actor, client.id, ["assets"]);
+  check(ctxAssets.includes(asset.id) && ctxAssets.includes("vitrine"), "banco de imagens entra no contexto da IA com id e tags");
+  let crossBlocked = false;
+  try { await tagImageAsset(outsider, asset.id); } catch { crossBlocked = true; }
+  check(crossBlocked, "análise de imagem respeita o isolamento do cliente");
+  await prisma.asset.delete({ where: { id: asset.id } });
+  await getStorage().delete(key);
 
   // Limpeza do que este teste criou
   await prisma.aiRun.delete({ where: { id: run.id } });

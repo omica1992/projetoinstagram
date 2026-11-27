@@ -226,7 +226,12 @@ model Asset {
   // Gerado pela IA (visão): pessoas, produtos, ambientes, descrição
   aiDescription String?
   aiTags      String[]   @default([])
+  // Análise por IA (visão): PENDING → DONE | ERROR | SKIPPED (tipos que não são imagem)
+  aiStatus    String     @default("PENDING")
+  aiError     String?
+  aiTaggedAt  DateTime?
   favorite    Boolean    @default(false)
+  uploadedById String?
   usageCount  Int        @default(0)
   lastUsedAt  DateTime?
   createdAt   DateTime   @default(now())
@@ -252,15 +257,17 @@ model Reference {
   title     String
   url       String?
   fileKey   String?
+  mimeType  String?
   content   String?       // texto de copy de referência
   theme     String?
   format    String?
   style     String?
   notes     String?
   aiAnalysis String?      // análise visual/textual feita pela IA
+  createdById String?
   createdAt DateTime      @default(now())
 
-  @@index([clientId])
+  @@index([clientId, type])
 }
 
 // Concorrentes (4.5) — Fase 3

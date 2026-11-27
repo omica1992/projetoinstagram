@@ -5,3 +5,4 @@ export * from "./validation";
 export * from "./pricing";
 export * from "./alerts";
 export * from "./snapshots";
+export * from "./actor";

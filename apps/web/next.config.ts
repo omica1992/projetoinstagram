@@ -3,8 +3,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   // Pacotes do monorepo são publicados como TypeScript e compilados pelo Next
-  transpilePackages: ["@mibia/core", "@mibia/db", "@mibia/ai"],
-  serverExternalPackages: ["bcryptjs"],
+  transpilePackages: ["@mibia/core", "@mibia/db", "@mibia/ai", "@mibia/storage"],
+  serverExternalPackages: ["bcryptjs", "bullmq"],
   experimental: {
     serverActions: { bodySizeLimit: "25mb" },
   },

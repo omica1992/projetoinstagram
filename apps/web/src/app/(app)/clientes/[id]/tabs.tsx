@@ -8,6 +8,8 @@ const TABS = [
   { href: "", label: "Visão geral" },
   { href: "/conhecimento", label: "Base de conhecimento" },
   { href: "/identidade", label: "Identidade visual" },
+  { href: "/imagens", label: "Banco de imagens" },
+  { href: "/referencias", label: "Referências" },
   { href: "/documentos", label: "Documentos" },
 ];
 

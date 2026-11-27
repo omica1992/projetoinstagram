@@ -4,12 +4,15 @@
   "private": true,
   "main": "src/index.ts",
   "types": "src/index.ts",
-  "scripts": { "typecheck": "tsc --noEmit" },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "1.14.0",
     "@mibia/core": "workspace:*",
     "@mibia/db": "workspace:*",
     "gray-matter": "4.0.3",
-    "zod": "4.1.13"
+    "zod": "4.1.13",
+    "@mibia/storage": "workspace:*"
   }
 }

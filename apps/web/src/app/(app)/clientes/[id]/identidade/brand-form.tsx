@@ -69,7 +69,6 @@ export function BrandForm({ clientId, canEdit, defaults }: {
           </div>
         </section>
       </fieldset>
-      <p className="text-sm text-slate-500">Logos, elementos gráficos, templates e banco de imagens chegam na próxima entrega (Fase 1 · etapa 2).</p>
       {canEdit && (
         <div className="flex items-center gap-4"><SubmitButton pending={pending}>Salvar identidade visual</SubmitButton><div className="flex-1"><FormMessage state={state} /></div></div>
       )}

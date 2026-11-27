@@ -1,0 +1,31 @@
+import "server-only";
+import { Queue } from "bullmq";
+import { QUEUES, type AiJob } from "@mibia/core";
+
+let aiQueue: Queue | null = null;
+
+function connection() {
+  const url = new URL(process.env.REDIS_URL ?? "redis://localhost:6379");
+  return { host: url.hostname, port: Number(url.port || 6379), password: url.password || undefined, maxRetriesPerRequest: 1, enableOfflineQueue: false };
+}
+
+/**
+ * Envia uma tarefa de IA para o worker. Se a fila estiver fora do ar, não derruba a ação do usuário
+ * (regra 10): devolve false e o item fica pendente para reprocessar depois.
+ */
+export async function enqueueAiJob(job: AiJob): Promise<boolean> {
+  if (process.env.AI_QUEUE_ENABLED === "false") return false;
+  try {
+    aiQueue ??= new Queue(QUEUES.ai, { connection: connection() });
+    await aiQueue.add(job.name, job.data, {
+      attempts: 3,
+      backoff: { type: "exponential", delay: 30_000 },
+      removeOnComplete: 500,
+      removeOnFail: 1000,
+    });
+    return true;
+  } catch (e) {
+    console.error("[fila] não foi possível enfileirar tarefa de IA:", e instanceof Error ? e.message : e);
+    return false;
+  }
+}

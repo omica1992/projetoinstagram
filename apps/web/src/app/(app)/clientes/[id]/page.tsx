@@ -29,11 +29,14 @@ export default async function ClientOverviewPage({ params }: { params: Promise<{
     const v = profile?.[f];
     return Array.isArray(v) ? v.length === 0 : !(typeof v === "string" && v.trim());
   });
-  const [docs, contents, colors] = await Promise.all([
+  const [docs, contents, images, visual, refs] = await Promise.all([
     prisma.clientDocument.count({ where: { clientId: id } }),
     prisma.content.count({ where: { clientId: id } }),
-    Promise.resolve(Array.isArray(client.brand?.colors) ? client.brand.colors.length : 0),
+    prisma.asset.count({ where: { clientId: id, kind: { in: ["IMAGE", "VIDEO"] } } }),
+    prisma.asset.count({ where: { clientId: id, kind: { notIn: ["IMAGE", "VIDEO"] } } }),
+    prisma.reference.count({ where: { clientId: id } }),
   ]);
+  const colors = Array.isArray(client.brand?.colors) ? client.brand.colors.length : 0;
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -58,10 +61,16 @@ export default async function ClientOverviewPage({ params }: { params: Promise<{
           )}
         </Card>
         <Card title="Resumo">
-          <dl className="grid grid-cols-3 gap-2 text-center">
-            <div><dt className="text-xs text-slate-500">Documentos</dt><dd className="text-lg font-semibold">{docs}</dd></div>
-            <div><dt className="text-xs text-slate-500">Cores</dt><dd className="text-lg font-semibold">{colors}</dd></div>
-            <div><dt className="text-xs text-slate-500">Conteúdos</dt><dd className="text-lg font-semibold">{contents}</dd></div>
+          <dl className="grid grid-cols-3 gap-y-4 text-center">
+            {[
+              ["Documentos", docs, "documentos"], ["Imagens", images, "imagens"], ["Referências", refs, "referencias"],
+              ["Cores", colors, "identidade"], ["Biblioteca visual", visual, "identidade"], ["Conteúdos", contents, null],
+            ].map(([label, value, tab]) => (
+              <div key={label as string}>
+                <dt className="text-xs text-slate-500">{label}</dt>
+                <dd className="text-lg font-semibold">{tab ? <Link href={`/clientes/${id}/${tab}`} className="hover:text-brand-700">{value}</Link> : value}</dd>
+              </div>
+            ))}
           </dl>
         </Card>
       </div>

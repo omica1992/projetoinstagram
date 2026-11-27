@@ -11,7 +11,8 @@
     "@mibia/ai": "workspace:*",
     "@mibia/core": "workspace:*",
     "@mibia/db": "workspace:*",
-    "bullmq": "5.81.6"
+    "bullmq": "5.81.6",
+    "@mibia/storage": "workspace:*"
   },
   "devDependencies": {
     "tsx": "4.23.15"

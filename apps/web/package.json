@@ -19,7 +19,10 @@
     "react": "19.1.10",
     "react-dom": "19.1.10",
     "server-only": "0.0.1",
-    "zod": "4.1.13"
+    "zod": "4.1.13",
+    "@mibia/storage": "workspace:*",
+    "bullmq": "5.81.6",
+    "image-size": "1.2.1"
   },
   "devDependencies": {
     "@prisma/nextjs-monorepo-workaround-plugin": "6.19.3",

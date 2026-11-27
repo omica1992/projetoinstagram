@@ -45,6 +45,8 @@ export interface StructuredTaskRequest<T> {
   task: string;
   skillSlugs: string[];
   userPrompt: string;
+  /** Imagens ou documentos enviados junto com o pedido (Vision / PDF). Vêm antes do texto. */
+  attachments?: Anthropic.ContentBlockParam[];
   schema: z.ZodType<T>;
   /** Resposta simulada usada em modo de desenvolvimento sem chave. */
   mock: () => T;
@@ -162,7 +164,14 @@ export async function runStructuredTask<T>(req: StructuredTaskRequest<T>): Promi
         model,
         max_tokens: req.maxTokens ?? 16000,
         system,
-        messages: [{ role: "user", content: req.userPrompt }],
+        messages: [
+          {
+            role: "user",
+            content: req.attachments?.length
+              ? [...req.attachments, { type: "text", text: req.userPrompt }]
+              : req.userPrompt,
+          },
+        ],
         output_config: { effort, format: zodOutputFormat(req.schema) },
       });
 
