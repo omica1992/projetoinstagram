@@ -7,8 +7,8 @@ import { SubmitButton } from "@/components/submit-button";
 import { useServerForm } from "@/components/use-server-form";
 import { ConfigFields } from "./config-fields";
 
-export function CreatePlanForm({ clients, defaultClientId, defaultPeriod, defaults }: {
-  clients: { id: string; name: string }[]; defaultClientId?: string; defaultPeriod: string; defaults: PlanConfig;
+export function CreatePlanForm({ clients, defaultClientId, defaultPeriod, defaults, aiOn }: {
+  clients: { id: string; name: string }[]; defaultClientId?: string; defaultPeriod: string; defaults: PlanConfig; aiOn: boolean;
 }) {
   const { state, pending, onSubmit } = useServerForm(createPlanAction);
   return (
@@ -29,9 +29,10 @@ export function CreatePlanForm({ clients, defaultClientId, defaultPeriod, defaul
         </div>
       </div>
       <div className="card p-5"><ConfigFields defaults={defaults} /></div>
-      <input type="hidden" name="generate" value="1" />
+      <input type="hidden" name="generate" value={aiOn ? "1" : "0"} />
       <FormMessage state={state} />
-      <SubmitButton pending={pending} pendingText="Criando…">Criar e gerar com IA</SubmitButton>
+      <SubmitButton pending={pending} pendingText="Criando…">{aiOn ? "Criar e gerar com IA" : "Criar planejamento"}</SubmitButton>
+      {!aiOn && <p className="text-sm text-slate-500">Depois de criar, peça ao Claude: “crie as pautas deste planejamento”. Ele usa esta configuração.</p>}
     </form>
   );
 }

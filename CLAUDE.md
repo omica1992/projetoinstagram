@@ -10,7 +10,10 @@ Plataforma de marketing com IA da Mibia Digital (monorepo pnpm). Interface e tex
 - Nova Skill = novo arquivo em `packages/ai/skills/` + seed (ou cadastro pela interface); não colocar instruções de Skill no código.
 - Formulários client-side usam `useServerForm` (não `<form action>`), para não perder o que foi digitado em caso de erro.
 
+- O conector MCP (`apps/mcp/src/tools.ts`) segue as mesmas regras: toda ferramenta verifica permissão e acesso ao cliente, grava `AuditLog` com `origem: "claude"` e nunca aprova nada sem pedido explícito do usuário.
+- `AI_MODE`: `off` (padrão; IA via conector), `api` (Claude API com chave) ou `mock` (testes).
+
 ## Comandos
-- `pnpm test` (unitários) · `pnpm smoke` (integração, requer banco com seed) · `pnpm typecheck`
+- `pnpm test` (unitários) · `pnpm smoke` e `pnpm smoke:plan` (integração, requer banco com seed) · `pnpm smoke:mcp` (requer `pnpm dev:mcp`) · `pnpm typecheck`
 - `pnpm db:migrate` após mudar `packages/db/prisma/schema.prisma`
 - Modelos Claude: Opus 5.5 (planejamento/análise), Sonnet 5.5 (produção), Haiku 5.5 (classificação). Preços em `packages/core/src/pricing.ts`.

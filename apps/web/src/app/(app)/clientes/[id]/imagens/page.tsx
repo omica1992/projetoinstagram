@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Folder, Search, Star, X } from "lucide-react";
+import { isInternalAiEnabled } from "@mibia/ai";
 import { prisma, type Prisma } from "@mibia/db";
 import { can } from "@mibia/core";
 import { requireUser } from "@/lib/auth";
@@ -60,7 +61,7 @@ export default async function ImageBankPage({ params, searchParams }: { params: 
 
   return (
     <div className="grid gap-6 lg:grid-cols-[220px_1fr]">
-      <AutoRefresh active={assets.some((a) => a.aiStatus === "PENDING")} />
+      <AutoRefresh active={isInternalAiEnabled() && assets.some((a) => a.aiStatus === "PENDING")} />
       <aside className="space-y-4">
         <nav className="space-y-0.5 text-sm">
           <Link href={link({ pasta: undefined, fav: undefined })} className={cn("flex items-center gap-2 rounded px-2 py-1.5", !sp.pasta && !sp.fav ? "bg-brand-50 text-brand-700" : "hover:bg-slate-100")}>
@@ -117,7 +118,7 @@ export default async function ImageBankPage({ params, searchParams }: { params: 
         ) : (
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
             {assets.map((a) => (
-              <AssetCard key={a.id} clientId={client.id} asset={a} canEdit={canEdit} editHref={link({ editar: a.id })} />
+              <AssetCard key={a.id} clientId={client.id} asset={a} canEdit={canEdit} editHref={link({ editar: a.id })} aiOn={isInternalAiEnabled()} />
             ))}
           </div>
         )}

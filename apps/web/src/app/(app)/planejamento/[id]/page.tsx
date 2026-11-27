@@ -4,7 +4,7 @@ import { Check, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { prisma } from "@mibia/db";
 import { can, canAccessClient } from "@mibia/core";
 import { FUNNEL_LABELS, MONTH_LABELS, planConfigSchema } from "@mibia/core/planning";
-import { contentToItem, EDITABLE_FIELDS, FIELD_LABELS } from "@mibia/ai";
+import { contentToItem, EDITABLE_FIELDS, FIELD_LABELS, isInternalAiEnabled } from "@mibia/ai";
 import { requireUser } from "@/lib/auth";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Alert, Badge, Card } from "@/components/ui";
@@ -46,6 +46,7 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
   const config = planConfigSchema.safeParse(plan.config);
   const strategy = (plan.strategy ?? null) as Strategy | null;
   const canWrite = can(user.role, "plan.write");
+  const aiOn = isInternalAiEnabled();
   const editable = canWrite && plan.status !== "APPROVED" && plan.status !== "GENERATING";
   const thread = await prisma.chatThread.findFirst({ where: { planId: plan.id, userId: user.id }, include: { messages: { orderBy: { createdAt: "asc" } } } });
 
@@ -79,7 +80,7 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
           <Link href={`/clientes/${plan.clientId}`} className="text-sm text-slate-500 hover:underline">{plan.client.name}</Link>
         </div>
         <div className="flex flex-wrap gap-2">
-          {editable && can(user.role, "ai.use") && (
+          {editable && aiOn && can(user.role, "ai.use") && (
             <form action={generatePlanAction.bind(null, plan.id)}>
               {plan.contents.length ? (
                 <ConfirmButton message="Gerar de novo substitui todas as pautas não aprovadas deste mês. Continuar?" className="btn-secondary"><RefreshCw className="h-4 w-4" /> Gerar de novo</ConfirmButton>
@@ -159,7 +160,7 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
               <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
                 <ItemEditForm planId={plan.id} item={contentToItem(selected)} readOnly={!editable || selected.status !== "IDEA"} />
                 <div className="space-y-6">
-                  {editable && selected.status === "IDEA" && can(user.role, "ai.use") && (
+                  {editable && aiOn && selected.status === "IDEA" && can(user.role, "ai.use") && (
                     <RegenerateForm planId={plan.id} itemId={selected.id} fields={EDITABLE_FIELDS.map((f) => ({ value: f, label: FIELD_LABELS[f] }))} />
                   )}
                   <div>
@@ -189,7 +190,20 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
         </div>
 
         <div className="space-y-6">
-          {can(user.role, "ai.use") && (
+          {!aiOn && canWrite && plan.status !== "APPROVED" && (
+            <Card title="Trabalhe com o Claude" description="A IA desta plataforma roda no seu Claude, pelo conector da Mibia.">
+              <p className="text-sm text-slate-600">No claude.ai ou no Claude Desktop, peça por exemplo:</p>
+              <ul className="mt-2 space-y-1.5 text-sm">
+                {[
+                  `Crie o planejamento de ${MONTH_LABELS[plan.month - 1]} da ${plan.client.name}`,
+                  "Transforme a pauta do dia 10 em carrossel",
+                  "Deixe as pautas de fundo de funil mais comerciais",
+                ].map((t) => <li key={t} className="rounded bg-slate-50 px-2 py-1.5 text-slate-700">“{t}”</li>)}
+              </ul>
+              <p className="mt-3 text-xs text-slate-500">O Claude lê a base do cliente, aplica as Skills e grava aqui. Atualize a página para ver.</p>
+            </Card>
+          )}
+          {aiOn && can(user.role, "ai.use") && (
             <ChatPanel
               planId={plan.id}
               disabled={!editable || plan.status !== "IN_REVIEW"}

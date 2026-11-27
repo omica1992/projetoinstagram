@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@mibia/db";
 import { can, clientScope } from "@mibia/core";
+import { isInternalAiEnabled } from "@mibia/ai";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatUsd } from "@/lib/utils";
 import { Badge, Card } from "@/components/ui";
@@ -69,7 +70,7 @@ export default async function SkillDetailPage({ params, searchParams }: { params
           <Card title="Formato de saída"><code className="block whitespace-pre-wrap rounded bg-slate-50 p-3 text-xs">{shown.outputFormat}</code></Card>
           <Card title="Exemplos"><pre className="whitespace-pre-wrap font-sans text-sm text-slate-700">{typeof shown.examples === "string" ? shown.examples : JSON.stringify(shown.examples, null, 2)}</pre></Card>
 
-          {canWrite && clients.length > 0 && (
+          {canWrite && clients.length > 0 && isInternalAiEnabled() && (
             <Card title="Testar resultados" description="Roda o mesmo pedido com a versão ativa e com a versão escolhida, com o contexto real do cliente.">
               <TestForm slug={slug} clients={clients} defaultVersionId={draft?.id ?? skill.activeVersion.id} versions={skill.versions.map((x) => ({ id: x.id, label: `v${x.version} · ${x.id === skill.activeVersionId ? "ativa" : STATUS[x.status as keyof typeof STATUS]?.label ?? x.status}` }))} />
             </Card>

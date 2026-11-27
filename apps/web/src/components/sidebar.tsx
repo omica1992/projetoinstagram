@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  BarChart3, CalendarDays, Clapperboard, KanbanSquare, LayoutDashboard, Send, Settings, Sparkles, TrendingUp, Users,
+  BarChart3, CalendarDays, Clapperboard, KanbanSquare, LayoutDashboard, Plug, Send, Settings, Sparkles, TrendingUp, Users,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<string, LucideIcon> = {
-  LayoutDashboard, Users, CalendarDays, KanbanSquare, Clapperboard, TrendingUp, Send, BarChart3, Sparkles, Settings,
+  LayoutDashboard, Users, CalendarDays, KanbanSquare, Clapperboard, TrendingUp, Send, BarChart3, Sparkles, Plug, Settings,
 };
 
 export function Sidebar({ items, horizontal = false }: { items: { href: string; label: string; icon: string; phase: number }[]; horizontal?: boolean }) {

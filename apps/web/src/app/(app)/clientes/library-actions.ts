@@ -9,6 +9,7 @@ import { requireUser } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 import { toErrorState, type ActionState } from "@/lib/action-state";
 import { enqueueAiJob } from "@/lib/queue";
+import { isInternalAiEnabled } from "@mibia/ai";
 import { deleteFileByKey, saveClientFile } from "@/lib/storage";
 
 const ASSET_KINDS = ["LOGO", "IMAGE", "VIDEO", "GRAPHIC_ELEMENT", "TEXTURE", "ICON", "FRAME", "TEMPLATE", "FONT", "APPROVED_DESIGN", "REJECTED_DESIGN", "OTHER"] as const;
@@ -92,7 +93,9 @@ export async function uploadAssetsAction(clientId: string, _: ActionState, formD
       message:
         `${files.length} arquivo(s) enviado(s).` +
         (queued ? ` A IA está analisando ${queued} imagem(ns).` : "") +
-        (pending && queued === 0 && files.some((f) => /^image\/(jpeg|png|gif|webp)$/.test(f.type)) ? " A análise por IA ficará pendente (fila indisponível)." : ""),
+        (pending && queued === 0 && files.some((f) => /^image\/(jpeg|png|gif|webp)$/.test(f.type))
+          ? isInternalAiEnabled() ? " A análise por IA ficará pendente (fila indisponível)." : " Peça ao Claude para analisar as imagens pendentes."
+          : ""),
     };
   } catch (e) {
     return toErrorState(e);

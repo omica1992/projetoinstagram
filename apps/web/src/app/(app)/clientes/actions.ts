@@ -11,7 +11,7 @@ import { audit } from "@/lib/audit";
 import { toErrorState, type ActionState } from "@/lib/action-state";
 import { deleteFileByKey, saveClientFile } from "@/lib/storage";
 import { enqueueAiJob } from "@/lib/queue";
-import { readableKind } from "@mibia/ai";
+import { isInternalAiEnabled, readableKind } from "@mibia/ai";
 
 async function loadOwnedClient(clientId: string) {
   const user = await requireUser();
@@ -177,7 +177,7 @@ export async function uploadDocumentAction(clientId: string, _: ActionState, for
       await audit(user, "client.document.upload", "ClientDocument", doc.id, { title: file.name }, clientId);
     }
     revalidatePath(`/clientes/${clientId}/documentos`);
-    return { ok: true, message: `${files.length} arquivo(s) enviado(s). A IA vai ler os documentos compatíveis.` };
+    return { ok: true, message: `${files.length} arquivo(s) enviado(s). ` + (isInternalAiEnabled() ? "A IA vai ler os documentos compatíveis." : "Peça ao Claude para ler os documentos pendentes.") };
   } catch (e) {
     return toErrorState(e);
   }

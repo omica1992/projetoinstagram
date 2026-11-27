@@ -16,14 +16,17 @@
     "test": "vitest run",
     "db:deploy": "prisma migrate deploy --schema packages/db/prisma/schema.prisma",
     "smoke": "tsx --env-file=.env scripts/smoke-ai.ts",
-    "smoke:plan": "tsx --env-file=.env scripts/smoke-planning.ts"
+    "smoke:plan": "tsx --env-file=.env scripts/smoke-planning.ts",
+    "smoke:mcp": "tsx --env-file=.env scripts/smoke-mcp.ts",
+    "dev:mcp": "pnpm --filter @mibia/mcp dev"
   },
   "devDependencies": {
     "typescript": "5.9.3",
     "vitest": "4.0.3",
     "@types/node": "22.15.30",
     "tsx": "4.23.15",
-    "prisma": "6.19.3"
+    "prisma": "6.19.3",
+    "@modelcontextprotocol/sdk": "1.32.2"
   },
   "dependencies": {
     "@mibia/ai": "workspace:*",

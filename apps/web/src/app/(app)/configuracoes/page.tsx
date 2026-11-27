@@ -1,6 +1,6 @@
 import { prisma } from "@mibia/db";
 import { can, ROLE_LABELS } from "@mibia/core";
-import { isMockMode } from "@mibia/ai";
+import { aiMode } from "@mibia/ai";
 import { requireUser } from "@/lib/auth";
 import { formatDateTime, formatUsd } from "@/lib/utils";
 import { Alert, Badge, Card, PageHeader } from "@/components/ui";
@@ -31,8 +31,11 @@ export default async function SettingsPage() {
   return (
     <>
       <PageHeader title="Configurações" description="Usuários, modelos de IA por tarefa e consumo." />
-      {isMockMode() && (
-        <div className="mb-6"><Alert>A IA está em <strong>modo simulado</strong> (sem chave da Claude API ou AI_MOCK=true). As execuções são registradas, mas não chamam o Claude nem geram custo.</Alert></div>
+      {aiMode() === "off" && (
+        <div className="mb-6"><Alert>A IA interna está <strong>desligada</strong>: o trabalho de IA é feito pelo seu Claude através do <a href="/conector" className="underline">Conector do Claude</a>, sem custo de API. O consumo abaixo mostra só execuções internas.</Alert></div>
+      )}
+      {aiMode() === "mock" && (
+        <div className="mb-6"><Alert>A IA interna está em <strong>modo simulado</strong> (testes). As execuções são registradas, mas não chamam o Claude nem geram custo.</Alert></div>
       )}
 
       <div className="space-y-6">

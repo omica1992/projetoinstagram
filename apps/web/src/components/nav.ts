@@ -11,5 +11,6 @@ export const NAV_ITEMS: { href: string; label: string; icon: string; permission:
   { href: "/agendador", label: "Agendador", icon: "Send", permission: "schedule.write", phase: 4 },
   { href: "/relatorios", label: "Relatórios", icon: "BarChart3", permission: "report.read", phase: 4 },
   { href: "/skills", label: "Skills e agentes", icon: "Sparkles", permission: "skill.read", phase: 1 },
+  { href: "/conector", label: "Conector do Claude", icon: "Plug", permission: "ai.use", phase: 1 },
   { href: "/configuracoes", label: "Configurações", icon: "Settings", permission: "ai.settings", phase: 1 },
 ];

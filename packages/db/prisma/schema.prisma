@@ -58,6 +58,7 @@ model User {
   // Para CLIENT_APPROVER (e, opcionalmente, para restringir equipe): clientes que pode ver
   clientAccess UserClientAccess[]
   sessions     Session[]
+  apiTokens    ApiToken[]
 
   assignedContents Content[]        @relation("ContentAssignee")
   createdContents  Content[]        @relation("ContentCreator")
@@ -74,6 +75,21 @@ model UserClientAccess {
   client   Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@id([userId, clientId])
+}
+
+// Token pessoal para o conector do Claude (MCP). Só o hash é guardado.
+model ApiToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  tokenHash  String    @unique
+  prefix     String    // primeiros caracteres, para o usuário identificar o token
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
 }
 
 model Session {

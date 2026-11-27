@@ -1,6 +1,7 @@
 import "server-only";
 import { Queue } from "bullmq";
 import { QUEUES, type AiJob } from "@mibia/core";
+import { isInternalAiEnabled } from "@mibia/ai";
 
 let aiQueue: Queue | null = null;
 
@@ -14,7 +15,8 @@ function connection() {
  * (regra 10): devolve false e o item fica pendente para reprocessar depois.
  */
 export async function enqueueAiJob(job: AiJob): Promise<boolean> {
-  if (process.env.AI_QUEUE_ENABLED === "false") return false;
+  // IA interna desligada: a tarefa fica pendente para o Claude fazer pelo conector
+  if (process.env.AI_QUEUE_ENABLED === "false" || !isInternalAiEnabled()) return false;
   try {
     aiQueue ??= new Queue(QUEUES.ai, { connection: connection() });
     // Planejamento usa modelo avançado: não repete sozinho para não gastar duas vezes

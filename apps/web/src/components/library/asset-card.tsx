@@ -9,7 +9,7 @@ export interface AssetCardData {
   tags: string[]; aiTags: string[]; aiDescription: string | null; aiStatus: string; favorite: boolean; usageCount: number; createdAt: Date;
 }
 
-export function AssetCard({ clientId, asset, canEdit, editHref }: { clientId: string; asset: AssetCardData; canEdit: boolean; editHref?: string }) {
+export function AssetCard({ clientId, asset, canEdit, editHref, aiOn = true }: { clientId: string; asset: AssetCardData; canEdit: boolean; editHref?: string; aiOn?: boolean }) {
   const isImage = asset.mimeType.startsWith("image/");
   const src = `/api/files/${asset.fileKey}`;
   return (
@@ -23,7 +23,7 @@ export function AssetCard({ clientId, asset, canEdit, editHref }: { clientId: st
             {asset.mimeType.startsWith("video/") ? <Film className="h-10 w-10" /> : <FileType className="h-10 w-10" />}
           </div>
         )}
-        {asset.aiStatus === "PENDING" && <span className="absolute left-2 top-2"><Badge tone="blue">IA analisando…</Badge></span>}
+        {asset.aiStatus === "PENDING" && <span className="absolute left-2 top-2"><Badge tone="blue">{aiOn ? "IA analisando…" : "Aguardando o Claude"}</Badge></span>}
         {asset.aiStatus === "ERROR" && <span className="absolute left-2 top-2"><Badge tone="red">Falha na análise</Badge></span>}
       </a>
       <div className="flex flex-1 flex-col gap-2 p-3">
@@ -51,7 +51,7 @@ export function AssetCard({ clientId, asset, canEdit, editHref }: { clientId: st
         {canEdit && (
           <div className="flex items-center gap-3 border-t border-slate-100 pt-2 text-xs">
             {editHref && <a href={editHref} className="text-slate-600 hover:text-brand-700">Editar</a>}
-            {isImage && asset.aiStatus !== "PENDING" && asset.aiStatus !== "SKIPPED" && (
+            {aiOn && isImage && asset.aiStatus !== "PENDING" && asset.aiStatus !== "SKIPPED" && (
               <form action={retagAssetAction.bind(null, clientId, asset.id)}>
                 <button className="flex items-center gap-1 text-slate-600 hover:text-brand-700"><RefreshCw className="h-3 w-3" /> Reanalisar</button>
               </form>

@@ -1,6 +1,7 @@
 import { FileText } from "lucide-react";
 import { prisma } from "@mibia/db";
 import { can } from "@mibia/core";
+import { isInternalAiEnabled } from "@mibia/ai";
 import { requireUser } from "@/lib/auth";
 import { getClientOr404 } from "@/lib/clients";
 import { formatBytes, formatDate } from "@/lib/utils";
@@ -19,13 +20,13 @@ export default async function DocumentsPage({ params }: { params: Promise<{ id: 
 
   const STATUS: Record<string, { label: string; tone: "green" | "blue" | "red" | "gray" }> = {
     DONE: { label: "Lido pela IA", tone: "green" },
-    PENDING: { label: "IA lendo…", tone: "blue" },
+    PENDING: { label: isInternalAiEnabled() ? "IA lendo…" : "Aguardando o Claude", tone: "blue" },
     ERROR: { label: "Falha na leitura", tone: "red" },
     SKIPPED: { label: "Sem leitura automática — envie em PDF", tone: "gray" },
   };
   return (
     <div className="space-y-6">
-      <AutoRefresh active={docs.some((d) => d.aiStatus === "PENDING")} />
+      <AutoRefresh active={isInternalAiEnabled() && docs.some((d) => d.aiStatus === "PENDING")} />
       {canEdit && (
         <Card title="Enviar documentos" description="PDFs, documentos, planilhas, apresentações e materiais institucionais (até 25 MB cada).">
           <UploadForm clientId={client.id} />

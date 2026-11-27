@@ -13,7 +13,7 @@ import { buildClientContext, runStructuredTask, tagImageAsset } from "@mibia/ai"
 import { buildClientKey, getStorage } from "@mibia/storage";
 import { runDailyAlerts } from "../apps/worker/src/jobs/daily-alerts";
 
-process.env.AI_MOCK = "true";
+process.env.AI_MODE = "mock";
 
 function check(cond: unknown, msg: string) {
   if (!cond) throw new Error("FALHOU: " + msg);

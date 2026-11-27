@@ -70,8 +70,30 @@ function getClient(): Anthropic {
   return anthropic;
 }
 
+/**
+ * Modo da IA interna:
+ * - "api": a plataforma chama a Claude API (precisa de ANTHROPIC_API_KEY, custo por uso)
+ * - "mock": respostas simuladas (desenvolvimento e testes)
+ * - "off": a IA interna fica desligada; o trabalho de IA é feito pelo Claude (claude.ai / Desktop) via conector MCP
+ */
+export type AiMode = "api" | "mock" | "off";
+export function aiMode(): AiMode {
+  const m = process.env.AI_MODE;
+  if (m === "api" || m === "mock" || m === "off") return m;
+  return process.env.AI_MOCK === "true" || !process.env.ANTHROPIC_API_KEY ? "mock" : "api";
+}
 export function isMockMode(): boolean {
-  return process.env.AI_MOCK === "true" || !process.env.ANTHROPIC_API_KEY;
+  return aiMode() !== "api";
+}
+export function isInternalAiEnabled(): boolean {
+  return aiMode() !== "off";
+}
+
+export class AiDisabledError extends Error {
+  constructor() {
+    super("A IA interna está desligada. Peça esta tarefa ao Claude pelo conector da Mibia.");
+    this.name = "AiDisabledError";
+  }
 }
 
 /** Pausa artificial no modo simulado (deixa as telas de "gerando…" testáveis). */
@@ -114,6 +136,7 @@ export async function assertWithinBudget(agencyId: string, clientId?: string) {
 
 export async function runStructuredTask<T>(req: StructuredTaskRequest<T>): Promise<StructuredTaskResult<T>> {
   const { actor } = req;
+  if (aiMode() === "off") throw new AiDisabledError();
   assertCan(actor.role, "ai.use");
   await assertWithinBudget(actor.agencyId, req.clientId);
 

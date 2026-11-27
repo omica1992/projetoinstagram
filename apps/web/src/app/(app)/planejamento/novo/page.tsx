@@ -1,6 +1,7 @@
 import { prisma } from "@mibia/db";
 import { clientScope } from "@mibia/core";
 import { DEFAULT_PLAN_CONFIG } from "@mibia/core/planning";
+import { isInternalAiEnabled } from "@mibia/ai";
 import { requireUser } from "@/lib/auth";
 import { PageHeader } from "@/components/ui";
 import { CreatePlanForm } from "../_components/create-plan-form";
@@ -22,6 +23,7 @@ export default async function NewPlanPage({ searchParams }: { searchParams: Prom
         clients={clients}
         defaultClientId={selected?.id}
         defaultPeriod={period}
+        aiOn={isInternalAiEnabled()}
         defaults={{ ...DEFAULT_PLAN_CONFIG, frequency: selected?.contractedPostsPerMonth ?? DEFAULT_PLAN_CONFIG.frequency }}
       />
     </>

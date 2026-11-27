@@ -7,7 +7,7 @@ import { DEFAULT_PLAN_CONFIG } from "@mibia/core/planning";
 import { approvePlan, buildClientContext, generatePlan, planChat, readClientDocument, regenerateFields } from "@mibia/ai";
 import { buildClientKey, getStorage } from "@mibia/storage";
 
-process.env.AI_MOCK = "true";
+process.env.AI_MODE = "mock";
 const check = (c: unknown, m: string) => { if (!c) throw new Error("FALHOU: " + m); console.log("✓", m); };
 
 async function main() {

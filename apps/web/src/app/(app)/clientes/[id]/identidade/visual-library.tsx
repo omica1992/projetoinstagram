@@ -1,3 +1,4 @@
+import { isInternalAiEnabled } from "@mibia/ai";
 import { prisma, type AssetKind } from "@mibia/db";
 import { Card } from "@/components/ui";
 import { AssetCard } from "@/components/library/asset-card";
@@ -23,7 +24,7 @@ export async function VisualLibrary({ clientId, canEdit }: { clientId: string; c
   });
   return (
     <div className="space-y-6">
-      <AutoRefresh active={assets.some((a) => a.aiStatus === "PENDING")} />
+      <AutoRefresh active={isInternalAiEnabled() && assets.some((a) => a.aiStatus === "PENDING")} />
       {canEdit && (
         <Card title="Biblioteca visual" description="Logos, elementos, templates e exemplos usados como diretriz pela IA na criação de designs.">
           <AssetUploadForm clientId={clientId} kinds={VISUAL_KINDS.map(({ value, label }) => ({ value, label }))} />
@@ -37,7 +38,7 @@ export async function VisualLibrary({ clientId, canEdit }: { clientId: string; c
             <h3 className="mb-2 text-sm font-semibold text-slate-700">{k.label} <span className="font-normal text-slate-400">· {items.length}</span></h3>
             {k.hint && <p className="mb-2 text-xs text-slate-500">{k.hint}</p>}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-5">
-              {items.map((a) => <AssetCard key={a.id} clientId={clientId} asset={a} canEdit={canEdit} />)}
+              {items.map((a) => <AssetCard key={a.id} clientId={clientId} asset={a} canEdit={canEdit} aiOn={isInternalAiEnabled()} />)}
             </div>
           </section>
         );
