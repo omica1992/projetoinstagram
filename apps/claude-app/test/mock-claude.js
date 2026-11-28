@@ -1,6 +1,8 @@
 // Simulador local das capacidades do claude.ai (db, user, sample, assets) — SÓ PARA TESTES.
 (function () {
   const store = new Map(); // path -> object
+  if (window.__seed) for (const [k, v] of Object.entries(window.__seed)) store.set(k, v);
+  window.__mockDump = () => Object.fromEntries(store);
   const listeners = new Set();
   const notify = () => setTimeout(() => listeners.forEach((l) => l()), 0);
   const parent = (path) => path.split("/").slice(0, -1).join("/");
@@ -96,7 +98,7 @@
     if (!ACCEPTED.test(type)) throw { code: "unsupported_type", message: "tipo não aceito: " + type }; const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, { url, size: blob.size }); window.__uploads = (window.__uploads || []).concat([{ id, size: blob.size, type }]); return { id, url, sizeBytes: blob.size, contentType: blob.type }; },
     list: async () => { const v = [...blobs.values()]; return { assets: [], usage: { files: v.length, bytes: v.reduce((a, b) => a + b.size, 0), maxFiles: 1000, maxBytes: 50 * 1024 * 1024 } }; },
     delete: async (id) => { blobs.delete(id); window.__deleted = (window.__deleted || []).concat([id]); return {}; } };
-  const user = { id: async () => "u-teste", isOwner: async () => true, canEdit: async () => true, can: async () => true, me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste" };
+  const user = { id: async () => window.__as || "u-teste", isOwner: async () => !window.__as, canEdit: async () => !window.__as, can: async () => window.__asLevel !== "reader", me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste", search: async (q) => (q ? [{ id: "u-novo", name: "Nova Pessoa", avatarUrl: "" }] : []) };
   window.__store = store;
   const downloads = { save: async (req) => { window.__downloads = (window.__downloads || []).concat([{ filename: req.filename, size: req.data.size ?? req.data.byteLength ?? req.data.length, type: req.data.type }]); return { ok: true }; } };
   // Google Drive falso: pasta do cliente com subpasta e imagens

@@ -509,7 +509,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
           )}
           <Card title="Aprovações">
             {(c.approvals ?? []).length === 0 ? <p className="small muted">Nenhuma ainda.</p> : (
-              <ul className="plain-list small">{c.approvals!.map((a, i) => <li key={i}>{a.decision === "APPROVED" ? <Badge tone="good">Aprovado</Badge> : <Badge tone="bad">Rejeitado</Badge>} {name(a.by)} · {fmtDateTime(a.at)}{a.reason && <p className="muted">{REJECT_REASONS[a.reason]?.label}{a.note ? ` — ${a.note}` : ""}</p>}</li>)}</ul>
+              <ul className="plain-list small">{c.approvals!.map((a, i) => <li key={i}>{a.decision === "APPROVED" ? <Badge tone="good">Aprovado</Badge> : <Badge tone="bad">Rejeitado</Badge>} {name(a.by)}{a.byClient && <> <Badge tone="warn">cliente</Badge></>} · {fmtDateTime(a.at)}{a.version ? ` · versão ${a.version}` : ""}{a.reason && <p className="muted">{REJECT_REASONS[a.reason]?.label}{a.note ? ` — ${a.note}` : ""}</p>}{!a.reason && a.note && <p className="muted">{a.target === "COPY" ? "Ajustar o texto" : a.target === "DESIGN" ? "Ajustar a arte" : ""}{a.target ? " — " : ""}{a.note}</p>}</li>)}</ul>
             )}
           </Card>
           <Card title="Histórico"><ul className="plain-list tiny">{[...(c.versions ?? [])].reverse().map((v) => <li key={v.n}>v{v.n} · {v.source === "AI" ? "Claude" : name(v.by)} · {v.note} · {fmtDateTime(v.at)}</li>)}</ul></Card>

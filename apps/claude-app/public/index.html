@@ -509,6 +509,48 @@ button.notif-item:hover:not(:disabled), .notif-text:hover { background: var(--su
 .client-tab-on .client-tab-hint { color: rgba(255,255,255,.7); }
 @media (max-width: 1100px) { .client-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .client-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); } .client-tab-hint { display: none; } }
+
+/* ───── Usuários e permissões / portal do cliente ───── */
+.input-sm { padding: 5px 8px; font-size: .82rem; min-height: 0; }
+.section-title { font-size: 1rem; margin: 4px 0 0; }
+.users-top { align-items: start; }
+.users-steps { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.users-toggle { align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); cursor: pointer; }
+.users-toggle input { margin-top: 3px; }
+.level-list li { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.level-list li:last-child { border-bottom: 0; }
+.users-table td { vertical-align: middle; }
+.row-pending { background: color-mix(in srgb, var(--amber) 10%, transparent); }
+.status-pending { border-color: var(--amber); } .status-blocked { color: var(--bad); } .status-inactive { color: var(--muted); }
+.avatar-img { border-radius: 50%; object-fit: cover; }
+.cpick { position: relative; }
+.cpick-btn { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; cursor: pointer; background: var(--surface); }
+.cpick-pop { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; width: 270px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,40,.18); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cpick-list { max-height: 240px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.cpick-item { gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.cpick-item:hover { background: var(--surface-2); }
+.blocked { max-width: 520px; margin: 10vh auto; text-align: center; display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.blocked-icon { font-size: 2.4rem; width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); }
+.portal-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.portal-kpi { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; padding: 16px 18px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font: inherit; cursor: pointer; text-align: left; }
+.portal-kpi:hover { border-color: var(--accent); }
+.portal-kpi-n { font-family: var(--font-title, inherit); font-size: 2rem; font-weight: 700; line-height: 1; }
+.portal-kpi-hot { background: var(--navy); border-color: var(--navy); color: #fff; }
+.portal-kpi-hot .portal-kpi-n { color: var(--yellow); }
+.portal-next { display: flex; flex-direction: column; gap: 4px; }
+.approve-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+.approve-card { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.approve-media { position: relative; background: var(--surface-2); aspect-ratio: 4 / 5; display: grid; place-items: center; }
+.approve-canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.approve-ph { font-weight: 600; text-align: center; padding: 20px; border-radius: 12px; }
+.approve-dots { position: absolute; bottom: 10px; left: 0; right: 0; display: flex; justify-content: center; gap: 6px; }
+.approve-dots button { width: 9px; height: 9px; border-radius: 50%; border: 0; background: rgba(255,255,255,.6); box-shadow: 0 0 0 1px rgba(0,0,0,.25); cursor: pointer; padding: 0; }
+.approve-dots button.on { background: var(--yellow); }
+.approve-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.approve-caption { max-height: 160px; overflow: auto; background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.approve-plan { display: flex; flex-direction: column; gap: 10px; }
+.add-person { position: relative; display: flex; flex-direction: column; gap: 6px; }
+.add-person-hits { display: flex; flex-direction: column; gap: 3px; max-width: 520px; }
 </style>
 <div id="root"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>

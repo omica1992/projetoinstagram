@@ -20,7 +20,7 @@ const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart
 const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 
 /** Arquivos e fontes de cada cliente que aparece no calendário (para as capas saírem fiéis). */
-function useClientAssets(clientIds: string[]) {
+export function useClientAssets(clientIds: string[]) {
   const { p, clients } = useApp();
   const [files, setFiles] = useState<Record<string, ClientFile[]>>({});
   const [tick, setTick] = useState(0);

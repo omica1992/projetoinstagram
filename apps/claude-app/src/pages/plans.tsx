@@ -424,6 +424,7 @@ export function PlanDetail({ id }: { id: string }) {
         </Card>
       )}
       {plan.generationError && !generating && <Notice tone="bad">A última geração falhou: {plan.generationError}</Notice>}
+      {(() => { const fb = plan.clientFeedback?.[plan.clientFeedback.length - 1]; return fb?.decision === "CHANGES" && plan.status !== "APPROVED" ? <Notice tone="warn"><strong>O cliente pediu ajustes</strong> em {fmtDateTime(fb.at)}: “{fb.note}”</Notice> : null; })()}
       {plan.status === "APPROVED" && <Notice tone="good">Aprovado em {fmtDateTime(plan.approvedAt)}. As pautas estão na Produção.</Notice>}
 
       <PlanSummary plan={plan} items={items} editable={editable} editingConfig={editingConfig} setEditingConfig={setEditingConfig} />

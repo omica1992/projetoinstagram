@@ -48,6 +48,8 @@ export interface Plan {
   id: string; clientId: string; year: number; month: number; status: "DRAFT" | "GENERATING" | "IN_REVIEW" | "APPROVED";
   config: PlanConfig; strategy?: Strategy | null; events?: PlanEvent[]; generationError?: string | null;
   createdAt: string; approvedAt?: string | null; approvedBy?: string | null;
+  /** Retornos do cliente pelo portal (aprovar ou pedir ajustes no planejamento). */
+  clientFeedback?: { at: string; by: string | null; decision: "APPROVED" | "CHANGES"; note?: string }[];
 }
 
 export interface ContentBody { audience?: string; hook?: string; approach?: string; centralMessage?: string; cta?: string; rationale?: string; outline?: string[]; caption?: string }
@@ -60,7 +62,7 @@ export interface Copy {
 }
 export interface Version { n: number; at: string; by: string | null; source: "AI" | "HUMAN"; note: string; snapshot: { title: string; body: ContentBody; copy?: Copy } }
 export interface Comment { id: string; at: string; by: string | null; text: string }
-export interface Approval { at: string; by: string | null; decision: "APPROVED" | "REJECTED"; reason?: string; note?: string }
+export interface Approval { at: string; by: string | null; decision: "APPROVED" | "REJECTED"; reason?: string; note?: string; byClient?: boolean; version?: number; target?: "COPY" | "DESIGN" }
 
 export interface Content {
   id: string; clientId: string; planId?: string | null; status: ContentStatus; title: string; theme?: string; date?: string | null;

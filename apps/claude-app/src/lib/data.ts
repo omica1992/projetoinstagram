@@ -58,7 +58,7 @@ export function clean<T>(v: T): T {
 }
 
 /** Registro de auditoria (seção 15.3). Falha na auditoria nunca bloqueia a ação. */
-export async function audit(db: Db | null, by: string | null, action: string, entity: string, summary: string, extra: { entityId?: string; clientId?: string } = {}) {
+export async function audit(db: Db | null, by: string | null, action: string, entity: string, summary: string, extra: { entityId?: string; clientId?: string; origem?: string } = {}) {
   if (!db) return;
   try {
     await db.collection("audit").add(clean({ at: now(), by, action, entity, summary, ...extra }));

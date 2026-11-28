@@ -3,7 +3,10 @@ import { CalendarPage } from "./pages/calendar";
 import { ICONS } from "./lib/icons";
 import { MIBIA_SYMBOL_COLOR, MIBIA_SYMBOL_WHITE } from "./lib/brand-assets";
 import { initPlatform, type Platform } from "./lib/platform";
-import { useCollection, type Live } from "./lib/data";
+import { useCollection, useDoc, type Live } from "./lib/data";
+import { CONFIG_ID, inScope, levelOf, scopeOf, type Access, type AccessConfig, type Member, type Scope } from "./lib/access";
+import { UsersPage } from "./pages/users";
+import { ApprovalsPage, PortalHome, BlockedScreen } from "./pages/portal";
 import type { Client, Content, Plan, Skill } from "./lib/model";
 import { cx, Loading, Notice, Toaster } from "./ui/kit";
 import { Dashboard } from "./pages/dashboard";
@@ -23,6 +26,10 @@ export interface AppState {
   skills: Live<Skill[]>;
   go: (hash: string) => void;
   name: (id?: string | null) => string;
+  /** Regras de acesso de quem está vendo (clientes vinculados, portal do cliente, gestão de usuários) */
+  scope: Scope;
+  /** Plataforma sem as restrições do portal (o cliente aprova/comenta com o nível real dele) */
+  realP: Platform;
 }
 
 const Ctx = createContext<AppState | null>(null);
@@ -47,6 +54,13 @@ function useHash() {
   return [hash, go] as const;
 }
 
+const PORTAL_NAV = [
+  { hash: "", label: "Início", icon: "chart-column", match: (h: string) => h === "" },
+  { hash: "aprovacoes", label: "Aprovações", icon: "list-checks", match: (h: string) => h === "aprovacoes" },
+  { hash: "planejamento", label: "Planejamento", icon: "clipboard-list", match: (h: string) => h === "planejamento" || h.startsWith("plano-") },
+  { hash: "calendario", label: "Calendário", icon: "calendar", match: (h: string) => h === "calendario" },
+];
+
 const NAV = [
   { hash: "", label: "Painel", icon: "chart-column", match: (h: string) => h === "" },
   { hash: "clientes", label: "Clientes", icon: "users", match: (h: string) => h === "clientes" || h.startsWith("cliente-") },
@@ -56,6 +70,7 @@ const NAV = [
   { hash: "skills", label: "Skills", icon: "sparkles", match: (h: string) => h === "skills" || h.startsWith("skill-") },
   { hash: "ajustes", label: "Equipe e registros", icon: "settings", match: (h: string) => h === "ajustes" },
 ];
+const USERS_NAV = { hash: "usuarios", label: "Usuários e permissões", icon: "users", match: (h: string) => h === "usuarios" };
 
 /** Carrega os arquivos da Azo Sans guardados em Ajustes (sem eles, os títulos usam Poppins). */
 export async function applyTitleFont(db: NonNullable<Platform["db"]>) {
@@ -82,9 +97,27 @@ export function App() {
   useEffect(() => { if (p?.db) void applyTitleFont(p.db); }, [p?.db]);
   const [hash, go] = useHash();
   const db = p?.db ?? null;
-  const clients = useCollection<Client>(db, "clients", undefined, ["name", "asc"]);
-  const plans = useCollection<Plan>(db, "plans");
-  const contents = useCollection<Content>(db, "contents");
+  const allClients = useCollection<Client>(db, "clients", undefined, ["name", "asc"]);
+  const allPlans = useCollection<Plan>(db, "plans");
+  const allContents = useCollection<Content>(db, "contents");
+  const myAccess = useDoc<Access>(db, p?.userId ? `access/${p.userId}` : null);
+  const accessConfig = useDoc<AccessConfig>(db, `access/${CONFIG_ID}`);
+  // Registro de acesso: cada pessoa marca o próprio último acesso (aparece em Usuários e permissões)
+  useEffect(() => {
+    if (!p?.db || !p.userId) return;
+    const ref = p.db.doc(`members/${p.userId}`);
+    void ref.get().then((d) => {
+      const cur = d.data() as Partial<Member> | undefined;
+      const at = new Date().toISOString(), level = levelOf(p);
+      if (cur && cur.firstSeen && cur.level === level && cur.lastSeen && Date.now() - Date.parse(cur.lastSeen) < 30 * 60_000) return;
+      return ref.set({ firstSeen: cur?.firstSeen || at, lastSeen: at, level });
+    }).catch(() => { /* sem permissão de registrar: segue sem */ });
+  }, [p?.db, p?.userId]);
+  const scope = p ? scopeOf(p, myAccess.data, accessConfig.data) : scopeOf({ isOwner: false, canAdmin: false, canWrite: false, userId: null }, null, null);
+  const only = <T extends { clientId: string }>(l: Live<T[]>): Live<T[]> => (scope.allClients ? l : { ...l, data: l.data.filter((x) => inScope(scope, x.clientId)) });
+  const clients: Live<Client[]> = scope.allClients ? allClients : { ...allClients, data: allClients.data.filter((c) => scope.clientIds.has(c.id)) };
+  const plans = only(allPlans);
+  const contents = only(allContents);
   const skills = useCollection<Skill>(db, "skills", undefined, ["name", "asc"]);
 
   // Nomes das pessoas (só ids ficam salvos; nomes são resolvidos na hora)
@@ -102,10 +135,19 @@ export function App() {
   const name = useCallback((id?: string | null) => (id ? (id === p?.userId ? "Você" : names[id] ?? "…") : "—"), [names, p]);
 
   if (!p) return <div className="boot"><Loading label="Conectando ao Claude…" /></div>;
+  if (p.db && p.userId && !scope.admin && (myAccess.loading || accessConfig.loading)) return <div className="boot"><Loading label="Verificando seu acesso…" /></div>;
 
-  const state: AppState = { p, clients, plans, contents, skills, go, name };
+  // No portal do cliente a interface é só de consulta; aprovar e comentar usam o nível real (realP)
+  const viewP: Platform = scope.portal ? { ...p, canWrite: false, canAdmin: false, assets: null, sample: null, mcp: null } : p;
+  const state: AppState = { p: viewP, realP: p, clients, plans, contents, skills, go, name, scope };
+  const portalRoutes = ["", "aprovacoes", "planejamento", "calendario"];
   let page: React.ReactNode;
   if (!p.db) page = <Notice tone="warn">Esta página precisa ser aberta no claude.ai, com login, para acessar os dados da agência.</Notice>;
+  else if (!scope.allowed) page = <BlockedScreen reason={scope.reason!} />;
+  else if (scope.portal && !portalRoutes.includes(hash) && !hash.startsWith("plano-")) page = <PortalHome />;
+  else if (scope.portal && hash === "") page = <PortalHome />;
+  else if (hash === "aprovacoes") page = <ApprovalsPage />;
+  else if (hash === "usuarios") page = scope.admin ? <UsersPage /> : <Notice tone="warn">Só o Proprietário e os Editores gerenciam usuários.</Notice>;
   else if (hash === "clientes") page = <ClientsPage />;
   else if (hash.startsWith("cliente-")) page = <ClientDetail id={hash.slice(8)} />;
   else if (hash === "planejamento") page = <PlansPage />;
@@ -128,21 +170,21 @@ export function App() {
           </a>
           <nav className="nav" aria-label="Principal">
             <span className="nav-label">Operação</span>
-            {NAV.map((n) => (
+            {(!scope.allowed ? [] : scope.portal ? PORTAL_NAV : scope.admin ? [...NAV, USERS_NAV] : NAV).map((n) => (
               <a key={n.label} href={"#" + n.hash} className={cx("nav-link", n.match(hash) && "nav-on")} aria-current={n.match(hash) ? "page" : undefined} onClick={(e) => { e.preventDefault(); go(n.hash); }}><NavIcon name={n.icon} />{n.label}</a>
             ))}
           </nav>
           <div className="side-foot">
-            <span className={cx("ai-dot", !p.sample && "ai-off")}>{p.sample ? "Claude conectado" : "IA indisponível nesta visualização"}</span>
+            {!scope.portal && <span className={cx("ai-dot", !p.sample && "ai-off")}>{p.sample ? "Claude conectado" : "IA indisponível nesta visualização"}</span>}
             <span>Mibia Digital · {new Date().getFullYear()}</span>
           </div>
         </aside>
         <div className="workspace">
           <div className="utilbar">
-            <NotificationCenter go={go} />
+            {!scope.portal && scope.allowed && <NotificationCenter go={go} />}
           </div>
           <main className="main">
-            {!p.canWrite && p.db && <Notice tone="info">Você tem acesso só de leitura. Peça ao responsável para compartilhar como Colaborador para editar.</Notice>}
+            {!p.canWrite && p.db && scope.allowed && <Notice tone="info">Você tem acesso só de leitura{scope.portal ? " (pode ver, mas não aprovar). Peça à agência acesso de Colaborador para aprovar e comentar" : ". Peça ao responsável para compartilhar como Colaborador para editar"}.</Notice>}
             {page}
           </main>
         </div>
