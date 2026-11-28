@@ -1,0 +1,75 @@
+// Simulador local das capacidades do claude.ai (db, user, sample, assets) — SÓ PARA TESTES.
+(function () {
+  const store = new Map(); // path -> object
+  const listeners = new Set();
+  const notify = () => setTimeout(() => listeners.forEach((l) => l()), 0);
+  const parent = (path) => path.split("/").slice(0, -1).join("/");
+  const snapOf = (path) => { const d = store.get(path); return { id: path.split("/").pop(), exists: !!d, data: () => (d ? JSON.parse(JSON.stringify(d)) : undefined), metadata: { fromCache: false, hasPendingWrites: false } }; };
+  const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b)) o[k] = v && typeof v === "object" && !Array.isArray(v) && a[k] && typeof a[k] === "object" && !Array.isArray(a[k]) ? merge(a[k], v) : v; return o; };
+  const ops = { "==": (a, b) => a === b, "!=": (a, b) => a !== b, "<": (a, b) => a < b, ">": (a, b) => a > b, "in": (a, b) => b.includes(a), "array-contains": (a, b) => Array.isArray(a) && a.includes(b) };
+  function query(col, filters = [], order = null, lim = null) {
+    const run = () => {
+      let docs = [...store.keys()].filter((p) => parent(p) === col).map(snapOf);
+      for (const [f, op, v] of filters) docs = docs.filter((d) => ops[op](d.data()[f], v));
+      if (order) docs.sort((a, b) => { const x = a.data()[order[0]], y = b.data()[order[0]]; const c = x === y ? 0 : x === undefined ? 1 : y === undefined ? -1 : x < y ? -1 : 1; return order[1] === "desc" ? -c : c; });
+      if (lim) docs = docs.slice(0, lim);
+      return { docs, size: docs.length, empty: !docs.length, docChanges: () => [], metadata: { fromCache: false, hasPendingWrites: false } };
+    };
+    return {
+      where: (f, op, v) => query(col, [...filters, [f, op, v]], order, lim),
+      orderBy: (f, dir = "asc") => query(col, filters, [f, dir], lim),
+      limit: (n) => query(col, filters, order, n),
+      get: async () => run(),
+      onSnapshot(next) { const l = () => next(run()); listeners.add(l); setTimeout(l, 5); return () => listeners.delete(l); },
+      doc: (id) => docRef(`${col}/${id || Math.random().toString(36).slice(2, 12)}`),
+      add: async (data) => { const r = docRef(`${col}/${Math.random().toString(36).slice(2, 12)}`); await r.set(data); return r; },
+      path: col,
+    };
+  }
+  function docRef(path) {
+    return {
+      id: path.split("/").pop(), path,
+      get: async () => snapOf(path),
+      set: async (d) => { store.set(path, JSON.parse(JSON.stringify(d))); notify(); },
+      update: async (d) => { if (!store.has(path)) throw { code: "invalid_argument", message: "não existe" }; store.set(path, merge(store.get(path), JSON.parse(JSON.stringify(d)))); notify(); },
+      delete: async () => { store.delete(path); notify(); },
+      onSnapshot(next) { const l = () => next(snapOf(path)); listeners.add(l); setTimeout(l, 5); return () => listeners.delete(l); },
+      collection: (sub) => query(`${path}/${sub}`),
+    };
+  }
+  const db = { doc: docRef, collection: (p) => query(p) };
+
+  // Claude simulado: responde conforme o tipo de pedido
+  window.__samples = [];
+  function fakeAnswer(input) {
+    const text = typeof input === "string" ? input : input.map((t) => t.content).join("\n");
+    window.__samples.push(text);
+    const m = text.match(/exatamente (\d+) pautas/);
+    if (text.includes("agente de ESTRATÉGIA")) return { objectives: [{ goal: "Aumentar encomendas", metric: "pedidos no direct" }], positioningFocus: "Pão de verdade, perto de você", keyMessages: ["fermentação natural"], pillars: [{ name: "Bastidores", description: "Como é feito" }, { name: "Café da manhã", description: "Combos" }] };
+    if (text.includes("agente de DATAS")) { const y = text.match(/de (20\d\d)/)[1]; return { events: [{ date: `${y}-12-25`, title: "Natal", relevance: "Encomendas" }] }; }
+    if (m) {
+      const n = Number(m[1]); const per = text.match(/Período: \S+ de (\d{4})/); const y = per ? per[1] : "2026";
+      return { items: Array.from({ length: n + 1 }, (_, i) => ({ title: `Pauta ${i + 1}`, theme: "Tema " + (i + 1), date: `${y}-12-${String(2 + i * 2).padStart(2, "0")}`, format: i % 3 === 0 ? "CAROUSEL" : i % 3 === 1 ? "REELS" : "STORIES", objective: "ALCANCE", funnelStage: i % 2 ? "MIDDLE" : "TOP", contentType: "EDUCATIVO", audience: "Moradores", hook: "Você sabia?", approach: "Leve", centralMessage: "Pão de verdade", cta: "Encomende", rationale: "Equilíbrio", outline: ["capa", "dica"] })) };
+    }
+    if (text.includes("agente de REVISÃO")) return { score: 8, approved: true, summary: "Equilibrado", issues: [{ item: 1, severity: "suggestion", problem: "Gancho genérico", fix: "Ser mais específico" }] };
+    if (text.includes("Reescreva APENAS")) { const out = {}; for (const f of ["title", "hook", "cta", "theme", "approach", "centralMessage", "rationale", "audience"]) if (text.includes(`"${f}": string`)) out[f] = `${f} novo do Claude`; return out; }
+    if (text.includes("assistente do planejamento")) {
+      const ids = [...text.matchAll(/"id":"([^"]+)"/g)].map((x) => x[1]);
+      return { reply: "Feito.", operations: ids.length ? [{ action: "UPDATE", id: ids[0], changes: { format: "CAROUSEL", hook: "Gancho do chat" } }] : [] };
+    }
+    if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }], audio: "acústico" }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
+    if (text.includes("Revise este conteúdo")) return { score: 7, approved: false, issues: [{ severity: "blocking", field: "legenda", problem: "Palavra proibida", fix: "Remover" }] };
+    if (text.includes("Analise esta imagem")) return { description: "Vitrine com pães", people: [], products: ["pão"], environments: ["padaria"], tags: ["vitrine", "pão"] };
+    if (text.includes("material institucional")) return { summary: "Resumo do documento", keyFacts: ["Fato 1", "Fato 2"] };
+    return null;
+  }
+  const sample = async (input, opts = {}) => { await new Promise((r) => setTimeout(r, 150)); const a = fakeAnswer(input); const text = a ? JSON.stringify(a) : "Resposta de teste da Skill."; opts.onText?.({ text, delta: text }); return { text, truncated: false, modelTierApplied: "default" }; };
+  sample.json = async (input, opts) => { const { text } = await sample(input, opts); return JSON.parse(text); };
+  sample.limits = async () => ({ maxInputBytes: 262144, images: { maxCount: 5, maxBytes: 5e6, mediaTypes: ["image/png", "image/jpeg"] } });
+
+  const blobs = new Map();
+  const assets = { upload: async (blob) => { const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, url); return { id, url, sizeBytes: blob.size, contentType: blob.type }; }, list: async () => ({ assets: [], usage: {} }), delete: async () => ({}) };
+  const user = { id: async () => "u-teste", isOwner: async () => true, canEdit: async () => true, can: async () => true, me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste" };
+  window.__store = store;
+  window.claude = { use: async (n) => ({ db, sample, assets, user }[n] ?? null) };
+})();

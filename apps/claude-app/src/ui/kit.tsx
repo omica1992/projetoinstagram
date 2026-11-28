@@ -114,7 +114,7 @@ export function Toaster() {
     let n = 0;
     pushToast = (t) => {
       const id = ++n;
-      setItems((xs) => [...xs, { ...t, id }]);
+      setItems((xs) => [...xs, { ...t, id }].slice(-3)); // no máximo 3 avisos na tela
       setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), t.tone === "bad" ? 7000 : 3500);
     };
   }, []);

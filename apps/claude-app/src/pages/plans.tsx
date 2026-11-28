@@ -265,7 +265,7 @@ export function PlanDetail({ id }: { id: string }) {
         <div className="stack grow-min">
           <div className="row between wrap">
             <div className="row"><button className={"pill" + (view === "mes" ? " pill-on" : "")} onClick={() => setView("mes")}>Mês</button><button className={"pill" + (view === "lista" ? " pill-on" : "")} onClick={() => setView("lista")}>Lista</button></div>
-            <span className="small muted">{items.length} pautas · {plan.events?.length ?? 0} datas</span>
+            <span className="small muted">{items.length} {items.length === 1 ? "pauta" : "pautas"} · {plan.events?.length ?? 0} {(plan.events?.length ?? 0) === 1 ? "data" : "datas"}</span>
           </div>
           {items.length === 0 && !generating ? (
             <Empty title="Sem pautas ainda">{editable ? "Clique em “Gerar com Claude”. Ele lê a base do cliente, o histórico e as Skills e monta o calendário." : "Aguardando geração."}</Empty>

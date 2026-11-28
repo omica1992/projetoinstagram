@@ -160,10 +160,13 @@ function ProfileTab({ client }: { client: Client }) {
     const v = client.profile?.[f.key];
     return [f.key, Array.isArray(v) ? v.join("\n") : (v ?? "")];
   })) as Record<string, string>, [client.id]);
+  const initialBasics = { name: client.name, segment: client.segment ?? "", posts: String(client.contractedPostsPerMonth ?? ""), status: client.status };
   const [form, setForm] = useState(initial);
-  const [basics, setBasics] = useState({ name: client.name, segment: client.segment ?? "", posts: String(client.contractedPostsPerMonth ?? ""), status: client.status });
+  const [basics, setBasics] = useState(initialBasics);
+  // Compara com o que foi salvo por último (não com o que estava ao abrir a página)
+  const [saved, setSaved] = useState(() => JSON.stringify([initial, initialBasics]));
   const [busy, setBusy] = useState(false);
-  const dirty = JSON.stringify(form) !== JSON.stringify(initial) || basics.name !== client.name || basics.segment !== (client.segment ?? "") || basics.posts !== String(client.contractedPostsPerMonth ?? "") || basics.status !== client.status;
+  const dirty = JSON.stringify([form, basics]) !== saved;
   async function save() {
     if (basics.name.trim().length < 2) return toast.err("Informe o nome da empresa.");
     setBusy(true);
@@ -171,6 +174,7 @@ function ProfileTab({ client }: { client: Client }) {
       const profile: Profile = Object.fromEntries(PROFILE_FIELDS.map((f) => [f.key, f.list ? toList(form[f.key]) : form[f.key].trim()]));
       await p.db!.doc(`clients/${client.id}`).update(clean({ name: basics.name.trim(), segment: basics.segment.trim(), contractedPostsPerMonth: basics.posts ? Number(basics.posts) : null, status: basics.status, profile, updatedAt: now() }));
       await audit(p.db, p.userId, "client.knowledge.update", "Client", `Base de conhecimento de "${basics.name}" atualizada`, { entityId: client.id, clientId: client.id });
+      setSaved(JSON.stringify([form, basics]));
       toast.ok("Base de conhecimento salva.");
     } catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
   }

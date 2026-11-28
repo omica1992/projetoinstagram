@@ -160,6 +160,8 @@ function SkillTester({ skill, loadK }: { skill: Skill; onPick: (n: number) => vo
   const draft = [...skill.versions].reverse().find((x) => x.status === "DRAFT");
   const [clientId, setClientId] = useState(clients.data[0]?.id ?? "");
   const [vn, setVn] = useState(String(draft?.version ?? skill.activeVersion));
+  // Quando surge um rascunho novo, ele passa a ser a versão testada por padrão
+  React.useEffect(() => { if (draft) setVn(String(draft.version)); }, [draft?.version]);
   const [prompt, setPrompt] = useState("");
   const [results, setResults] = useState<{ label: string; text: string }[]>([]);
   const [busy, setBusy] = useState(false);
