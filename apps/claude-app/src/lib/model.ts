@@ -1,4 +1,5 @@
 import type { PlanConfig } from "@mibia/core/planning-base";
+import type { Design } from "./design";
 
 export type ContentStatus = "IDEA" | "COPY" | "DESIGN" | "VALIDATION" | "APPROVED" | "TO_SCHEDULE" | "DONE" | "ARCHIVED";
 export type Format = "FEED" | "CAROUSEL" | "REELS" | "STORIES" | "PHOTO";
@@ -49,7 +50,7 @@ export interface ContentBody { audience?: string; hook?: string; approach?: stri
 export interface Copy {
   headline?: string; artText?: string; caption?: string; cta?: string; hashtags?: string[];
   slides?: { title: string; text: string; visual?: string }[];
-  script?: { hook: string; scenes: { seconds: number; narration: string; visual: string; onScreenText?: string }[]; audio?: string; recordingTips?: string[] };
+  script?: { hook: string; duration?: number; narration?: string; scenes: { seconds: number; narration: string; visual: string; onScreenText?: string }[]; audio?: string; recordingTips?: string[] };
   stories?: { text: string; media?: string; interaction?: string }[];
   imageIds?: string[];
 }
@@ -61,6 +62,7 @@ export interface Content {
   id: string; clientId: string; planId?: string | null; status: ContentStatus; title: string; theme?: string; date?: string | null;
   format: Format; objective?: string; funnelStage?: Funnel; contentType?: string; priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string } | null;
+  designs?: Design[] | null; designAt?: string | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
 }
 

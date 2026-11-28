@@ -9,6 +9,7 @@ import type { Content, ContentStatus, Copy } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
 import { FORMAT_CLASS } from "./plans";
+import { DesignStudio } from "./design";
 
 const { useState, useEffect } = React;
 
@@ -48,6 +49,7 @@ export function ProductionPage() {
   }
 
   const sel = cards.filter((c) => selected.has(c.id));
+  const allSelected = cards.length > 0 && sel.length === cards.length;
   async function runBulk(kind: "copy" | "approve" | "archive" | "design") {
     setBulk(kind);
     let ok = 0;
@@ -102,10 +104,17 @@ export function ProductionPage() {
     <div className="stack">
       <div className="page-head">
         <div><h1>Produção</h1><p className="muted">Arraste os cards entre as colunas. Conteúdo aprovado que for editado volta para Validação.</p></div>
+        <div className="row wrap">
+        {p.canWrite && cards.length > 0 && (
+          allSelected
+            ? <Button small variant="ghost" onClick={() => setSelected(new Set())}>Desmarcar todos</Button>
+            : <Button small onClick={() => setSelected(new Set(cards.map((c) => c.id)))}>Selecionar todos ({cards.length})</Button>
+        )}
         <select className="input input-narrow" aria-label="Filtrar cliente" value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
           <option value="">Todos os clientes</option>
           {clients.data.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
+        </div>
       </div>
       {sel.length > 0 && p.canWrite && (
         <div className="bulkbar">
@@ -124,7 +133,13 @@ export function ProductionPage() {
             return (
               <section key={col.status} className={cx("column", dragId && "column-drop")} onDragOver={(e) => { if (p.canWrite) e.preventDefault(); }}
                 onDrop={(e) => { e.preventDefault(); const c = cards.find((x) => x.id === dragId); setDragId(null); if (c && c.status !== col.status) void move(c, col.status); }}>
-                <header className="column-head"><span>{col.label}</span><span className="tab-count">{list.length}</span></header>
+                <header className="column-head">
+                  <span className="row" style={{ gap: 6 }}>
+                    {p.canWrite && list.length > 0 && <input type="checkbox" aria-label={`Selecionar todos em ${col.label}`} checked={list.every((c) => selected.has(c.id))} onChange={(e) => { const s = new Set(selected); for (const c of list) e.target.checked ? s.add(c.id) : s.delete(c.id); setSelected(s); }} />}
+                    {col.label}
+                  </span>
+                  <span className="tab-count">{list.length}</span>
+                </header>
                 {list.map((c) => {
                   const late = c.date && c.date < today && c.status !== "DONE";
                   return (
@@ -158,7 +173,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   content: Content; onClose: () => void; onMove: (c: Content, to: ContentStatus) => Promise<void>; onGenerate: (c: Content) => Promise<void>;
   onSaveCopy: (c: Content, copy: Copy, source: "AI" | "HUMAN", note: string) => Promise<void>; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>;
 }) {
-  const { p, clients, skills, name } = useApp();
+  const { p, clients, skills, name, go } = useApp();
   // A legenda complementar sugerida no planejamento já entra no conteúdo, pronta para editar
   const initialCopy = (): Copy => ({ ...(c.body?.caption && c.format !== "STORIES" ? { caption: c.body.caption } : {}), ...(c.copy ?? {}) });
   const [copy, setCopy] = useState<Copy>(initialCopy);
@@ -168,6 +183,9 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("TOO_COMMERCIAL");
   const [note, setNote] = useState("");
+  const [studio, setStudio] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [pubUrl, setPubUrl] = useState("");
   const client = clients.data.find((x) => x.id === c.clientId);
   const ro = !p.canWrite;
   const ref = p.db!.doc(`contents/${c.id}`);
@@ -186,7 +204,8 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   }
   async function save() {
     setBusy("save");
-    try { await onSaveCopy(c, clean(copy), "HUMAN", "Edição manual da copy"); toast.ok(isApprovedState(c.status) ? "Salvo — o conteúdo voltou para Validação." : "Salvo."); }
+    const tidy = copy.script?.recordingTips ? { ...copy, script: { ...copy.script, recordingTips: copy.script.recordingTips.map((t) => t.trim()).filter(Boolean) } } : copy;
+    try { await onSaveCopy(c, clean(tidy), "HUMAN", "Edição manual da copy"); toast.ok(isApprovedState(c.status) ? "Salvo — o conteúdo voltou para Validação." : "Salvo."); }
     catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(null); }
   }
   async function approve() {
@@ -212,6 +231,28 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
       setRejecting(false); setNote("");
     } catch (e) { toast.err(dbErrorMessage(e)); }
   }
+  async function markPublished() {
+    const url = pubUrl.trim();
+    if (url && !/^https?:\/\//.test(url)) return toast.err("O link precisa começar com https://");
+    try {
+      validateMove({ from: c.status, to: "DONE", canApprove: p.canWrite });
+      await ref.update(clean({ status: "DONE", publishedAt: now(), publishedUrl: url || null, updatedAt: now() }));
+      await audit(p.db, p.userId, "content.published", "Content", `"${c.title}" marcado como publicado${url ? ` (${url})` : ""}`, { entityId: c.id, clientId: c.clientId });
+      toast.ok("Marcado como publicado."); setPublishing(false); setPubUrl("");
+    } catch (e) { toast.err(e instanceof Error && e.name === "WorkflowError" ? e.message : dbErrorMessage(e)); }
+  }
+  async function archive() {
+    try {
+      await ref.update({ status: "ARCHIVED", updatedAt: now() });
+      await audit(p.db, p.userId, "content.archive", "Content", `"${c.title}" arquivado`, { entityId: c.id, clientId: c.clientId });
+      toast.ok("Arquivado."); onClose();
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  async function copyCaption() {
+    const text = [c.copy?.caption ?? copy.caption, c.copy?.cta && !(c.copy.caption ?? "").includes(c.copy.cta) ? c.copy.cta : "", (c.copy?.hashtags ?? []).join(" ")].filter(Boolean).join("\n\n");
+    try { await navigator.clipboard.writeText(text); toast.ok("Legenda copiada."); }
+    catch { toast.err("Não foi possível copiar daqui. Selecione o texto da legenda e copie manualmente."); }
+  }
   async function addComment(e: React.FormEvent) {
     e.preventDefault();
     if (!comment.trim()) return;
@@ -222,6 +263,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   const ta = (label: string, value: string | undefined, onChange: (v: string) => void, rows = 3, id = label) => (
     <Field label={label} id={"cp-" + id}><textarea id={"cp-" + id} className="input" rows={rows} disabled={ro} value={value ?? ""} onChange={(e) => onChange(e.target.value)} /></Field>
   );
+  if (studio) return <DesignStudio content={c} knowledgeFor={knowledgeFor} onClose={() => setStudio(false)} />;
   return (
     <Modal title={c.title} onClose={onClose} wide>
       <div className="split">
@@ -231,6 +273,31 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
             <Badge>{KANBAN_COLUMNS.find((k) => k.status === c.status)?.label ?? c.status}</Badge>
             <span className="small muted">{client?.name} · {fmtDate(c.date)}</span>
           </div>
+          {!ro && (
+            <div className="actionbar" role="toolbar" aria-label="Ações do post">
+              {c.status === "COPY" && !c.copy && p.sample && <Button small variant="primary" busy={busy === "gen"} onClick={generate}>Gerar texto com Claude</Button>}
+              {(c.status === "COPY" || c.status === "DESIGN") && c.copy && !c.designs?.length && <Button small variant="primary" onClick={() => setStudio(true)}>Gerar design</Button>}
+              {c.designs?.length ? <Button small onClick={() => setStudio(true)}>Abrir design ({c.designs.length})</Button> : null}
+              {c.status === "COPY" && c.copy && <Button small onClick={() => onMove(c, "DESIGN")}>Enviar para Design</Button>}
+              {c.status === "DESIGN" && <Button small variant={c.designs?.length ? "primary" : "secondary"} onClick={() => onMove(c, "VALIDATION")}>Enviar para validação</Button>}
+              {c.status === "VALIDATION" && <><Button small variant="primary" onClick={approve}>Aprovar</Button><Button small variant="danger" onClick={() => setRejecting(true)}>Rejeitar</Button></>}
+              {c.status === "VALIDATION" && p.sample && c.copy && <Button small busy={busy === "rev"} onClick={review}>Revisar com Claude</Button>}
+              {c.status === "APPROVED" && <Button small variant="primary" onClick={() => onMove(c, "TO_SCHEDULE")}>Mover para Programar</Button>}
+              {c.status === "TO_SCHEDULE" && !publishing && <Button small variant="primary" onClick={() => setPublishing(true)}>Marcar como publicado</Button>}
+              {(c.copy?.caption || copy.caption) && <Button small variant="ghost" onClick={copyCaption}>Copiar legenda</Button>}
+              {c.planId && <Button small variant="ghost" onClick={() => go("plano-" + c.planId)}>Ver no planejamento</Button>}
+              <Button small variant="ghost" onClick={() => go("cliente-" + c.clientId)}>Ver cliente</Button>
+              <ConfirmButton small variant="ghost" label="Arquivar" question="Arquivar este post?" confirmLabel="Arquivar" onConfirm={archive} />
+            </div>
+          )}
+          {publishing && (
+            <div className="row wrap">
+              <input className="input grow" aria-label="Link da publicação" placeholder="Link do post publicado (opcional)" value={pubUrl} onChange={(e) => setPubUrl(e.target.value)} />
+              <Button small variant="primary" onClick={markPublished}>Confirmar publicação</Button>
+              <Button small variant="ghost" onClick={() => setPublishing(false)}>Cancelar</Button>
+            </div>
+          )}
+          {c.status === "DONE" && c.publishedAt && <p className="small">Publicado em {fmtDateTime(c.publishedAt)}{c.publishedUrl && <> · <a href={c.publishedUrl} target="_blank" rel="noreferrer">ver post</a></>}</p>}
           <Card title="Briefing">
             <dl className="brief">
               {b.hook && <><dt>Gancho</dt><dd>{b.hook}</dd></>}
@@ -263,20 +330,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
                   {!ro && <Button small onClick={() => setCopy({ ...copy, slides: [...(copy.slides ?? []), { title: "", text: "" }] })}>Adicionar slide</Button>}
                 </div>
               )}
-              {c.format === "REELS" && (
-                <div className="stack-sm">
-                  <Field label="Gancho (0–3s)" id="cp-hook"><input id="cp-hook" className="input" disabled={ro} value={copy.script?.hook ?? ""} onChange={(e) => setCopy({ ...copy, script: { scenes: [], ...copy.script, hook: e.target.value } })} /></Field>
-                  <span className="label">Cenas</span>
-                  {(copy.script?.scenes ?? []).map((s, i) => (
-                    <div key={i} className="slide">
-                      <span className="slide-n">{s.seconds}s</span>
-                      <div className="grow small"><p><strong>Fala:</strong> {s.narration}</p><p className="muted"><strong>Imagem:</strong> {s.visual}{s.onScreenText ? ` · Texto na tela: ${s.onScreenText}` : ""}</p></div>
-                    </div>
-                  ))}
-                  {copy.script?.audio && <p className="small"><strong>Áudio:</strong> {copy.script.audio}</p>}
-                  {copy.script?.recordingTips?.length ? <ul className="list small">{copy.script.recordingTips.map((t, i) => <li key={i}>{t}</li>)}</ul> : null}
-                </div>
-              )}
+              {c.format === "REELS" && <ReelsScript copy={copy} setCopy={setCopy} ro={ro} />}
               {c.format === "STORIES" && (
                 <div className="stack-sm">
                   <span className="label">Telas</span>
@@ -291,7 +345,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
                 </div>
               )}
               {c.format !== "STORIES" && (
-                <Field label="Legenda complementar" id="cp-caption" hint="Não repete o texto da arte ou dos slides: aprofunda e conduz ao CTA">
+                <Field label="Legenda do post" id="cp-caption" hint="Não repete o texto da arte ou dos slides: aprofunda e conduz ao CTA">
                   <textarea id="cp-caption" className="input" rows={5} disabled={ro} value={copy.caption ?? ""} onChange={(e) => setCopy({ ...copy, caption: e.target.value })} />
                 </Field>
               )}
@@ -320,11 +374,9 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
               <p className="small" style={{ marginTop: 8 }}>Responsável: <strong>{name(c.assigneeId)}</strong> {c.assigneeId !== p.userId && <button className="link" onClick={() => ref.update({ assigneeId: p.userId }).catch((er) => toast.err(dbErrorMessage(er)))}>Assumir</button>}</p>
             </Card>
           )}
-          {c.status === "VALIDATION" && !ro && (
-            <Card title="Aprovação">
-              {!rejecting ? (
-                <div className="row wrap"><Button variant="primary" onClick={approve}>Aprovar</Button><Button variant="danger" onClick={() => setRejecting(true)}>Rejeitar</Button></div>
-              ) : (
+          {c.status === "VALIDATION" && !ro && rejecting && (
+            <Card title="Rejeitar">
+              {(
                 <div className="stack-sm">
                   <Field label="Motivo" id="rj-reason"><select id="rj-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)}>{Object.entries(REJECT_REASONS).map(([v, r]) => <option key={v} value={v}>{r.label}</option>)}</select></Field>
                   <Field label="Detalhes" id="rj-note"><textarea id="rj-note" className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="O que deve mudar" /></Field>
@@ -353,5 +405,50 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Roteiro de Reels: gancho, duração, narração completa e cenas editáveis. */
+function ReelsScript({ copy, setCopy, ro }: { copy: Copy; setCopy: (c: Copy) => void; ro: boolean }) {
+  const sc = { hook: "", scenes: [], ...copy.script } as NonNullable<Copy["script"]>;
+  const set = (patch: Partial<NonNullable<Copy["script"]>>) => setCopy({ ...copy, script: { ...sc, ...patch } });
+  const scenes = sc.scenes ?? [];
+  const setScene = (i: number, patch: Partial<(typeof scenes)[number]>) => set({ scenes: scenes.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+  const total = scenes.reduce((a, s) => a + (Number(s.seconds) || 0), 0);
+  const words = (sc.narration ?? "").trim().split(/\s+/).filter(Boolean).length;
+  return (
+    <div className="stack-sm">
+      <div className="grid-2">
+        <Field label="Gancho (0–3s)" id="cp-hook"><input id="cp-hook" className="input" disabled={ro} value={sc.hook ?? ""} onChange={(e) => set({ hook: e.target.value })} /></Field>
+        <Field label="Duração total (segundos)" id="cp-duration" hint={scenes.length ? `Soma das cenas: ${total}s${sc.duration && total !== sc.duration ? " — diferente da duração total" : ""}` : undefined}>
+          <input id="cp-duration" type="number" min={3} max={180} className="input input-narrow" disabled={ro} value={sc.duration ?? ""} onChange={(e) => set({ duration: e.target.value === "" ? undefined : Number(e.target.value) })} />
+        </Field>
+      </div>
+      <Field label="Narração" id="cp-narration" hint={words ? `${words} palavras · cerca de ${Math.round(words / 2.5)}s falando em ritmo normal` : "Texto corrido, do jeito que será falado"}>
+        <textarea id="cp-narration" className="input" rows={5} disabled={ro} value={sc.narration ?? ""} onChange={(e) => set({ narration: e.target.value })} />
+      </Field>
+      <span className="label">Roteiro (cenas)</span>
+      {scenes.map((s, i) => (
+        <div key={i} className="slide">
+          <span className="slide-n">{i + 1}</span>
+          <div className="stack-sm grow">
+            <div className="row wrap">
+              <label className="small row" style={{ gap: 4 }}>Duração <input type="number" min={1} max={60} className="input input-tiny" aria-label={`Duração da cena ${i + 1}`} disabled={ro} value={s.seconds ?? ""} onChange={(e) => setScene(i, { seconds: Number(e.target.value) || 0 })} />s</label>
+              {!ro && <span className="row" style={{ marginLeft: "auto" }}>
+                <Button small variant="ghost" disabled={i === 0} onClick={() => { const n = [...scenes]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; set({ scenes: n }); }}>↑</Button>
+                <Button small variant="ghost" disabled={i === scenes.length - 1} onClick={() => { const n = [...scenes]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; set({ scenes: n }); }}>↓</Button>
+                <Button small variant="ghost" onClick={() => set({ scenes: scenes.filter((_, j) => j !== i) })}>Remover</Button>
+              </span>}
+            </div>
+            <textarea className="input" rows={2} aria-label={`Fala da cena ${i + 1}`} placeholder="Fala / narração da cena" disabled={ro} value={s.narration ?? ""} onChange={(e) => setScene(i, { narration: e.target.value })} />
+            <textarea className="input" rows={2} aria-label={`Imagem da cena ${i + 1}`} placeholder="O que aparece e como gravar" disabled={ro} value={s.visual ?? ""} onChange={(e) => setScene(i, { visual: e.target.value })} />
+            <input className="input" aria-label={`Texto na tela da cena ${i + 1}`} placeholder="Texto na tela" disabled={ro} value={s.onScreenText ?? ""} onChange={(e) => setScene(i, { onScreenText: e.target.value })} />
+          </div>
+        </div>
+      ))}
+      {!ro && <Button small onClick={() => set({ scenes: [...scenes, { seconds: 3, narration: "", visual: "", onScreenText: "" }] })}>Adicionar cena</Button>}
+      <Field label="Áudio / trilha" id="cp-audio"><input id="cp-audio" className="input" disabled={ro} value={sc.audio ?? ""} onChange={(e) => set({ audio: e.target.value })} /></Field>
+      <Field label="Dicas de gravação" id="cp-tips" hint="Uma por linha"><textarea id="cp-tips" className="input" rows={3} disabled={ro} value={(sc.recordingTips ?? []).join("\n")} onChange={(e) => set({ recordingTips: e.target.value.split("\n") })} /></Field>
+    </div>
   );
 }

@@ -156,7 +156,18 @@ describe("validação leve do planejamento (app do Claude)", () => {
 import { assignUniqueDates, checkDays, enforceFormatCounts } from "./planning-base";
 
 describe("1 publicação por dia e quantidade por formato", () => {
-  const cfg = { ...DEFAULT_PLAN_CONFIG, frequency: 6, formats: ["FEED", "CAROUSEL"] as ("FEED" | "CAROUSEL")[], weekdays: [1, 3, 5] };
+  const cfg = { ...DEFAULT_PLAN_CONFIG, frequency: 6, formats: ["FEED", "CAROUSEL"] as ("FEED" | "CAROUSEL")[], weekdays: [1, 3, 5], flexibleDates: false };
+  it("datas flexíveis: aceita o dia de uma data comemorativa fora dos dias escolhidos, ainda 1 por dia", () => {
+    const items = [{ date: "2026-12-24", format: "FEED" as const }, { date: "2026-12-24", format: "CAROUSEL" as const }];
+    const flex = assignUniqueDates(items, { ...cfg, flexibleDates: true }, 2026, 12, ["2026-12-24"]);
+    expect(flex.map((i) => i.date)).toContain("2026-12-24");
+    expect(new Set(flex.map((i) => i.date)).size).toBe(2);
+    // Na geração, dia fora da base que não é data especial volta para a base
+    const notSpecial = assignUniqueDates([{ date: "2026-12-06", format: "FEED" as const }], { ...cfg, flexibleDates: true }, 2026, 12, ["2026-12-24"]);
+    expect(notSpecial[0].date).not.toBe("2026-12-06");
+    const strict = assignUniqueDates(items, cfg, 2026, 12);
+    expect(strict.map((i) => i.date)).not.toContain("2026-12-24");
+  });
   it("desfaz dias repetidos e mantém os dias da semana escolhidos", () => {
     const items = [
       { date: "2026-12-02", format: "FEED" as const }, { date: "2026-12-02", format: "CAROUSEL" as const },

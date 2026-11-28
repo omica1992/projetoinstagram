@@ -1,5 +1,6 @@
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
+import { sanitizeDesign, SIZES, type Design } from "./design";
 import type { Client, ClientFile, Content, ContentBody, Copy, Format, Funnel, PlanEvent, Preference, Reference, Skill, SkillVersion, Strategy } from "./model";
 
 /**
@@ -119,7 +120,8 @@ export function configText(config: PlanConfig, year: number, month: number) {
     formatPlanText(config),
     `Funil: topo ${config.funnel.top}%, meio ${config.funnel.middle}%, fundo ${config.funnel.bottom}%`,
     `Objetivos: ${config.objectives.join(", ")}`,
-    `Dias da semana para publicar (0=domingo): ${config.weekdays.join(", ")}`,
+    `Dias da semana para publicar (0=domingo): ${config.weekdays.join(", ")}` +
+      (config.flexibleDates ? " — são a BASE: você pode mover uma pauta para outro dia do mês quando houver data sazonal, comemorativa ou específica relevante para o cliente (diga isso na justificativa)." : " — use somente esses dias."),
     config.audience && `Público foco: ${config.audience}`,
     config.themes && `Temas obrigatórios: ${config.themes}`,
     config.campaigns && `Campanhas e ofertas: ${config.campaigns}`,
@@ -140,7 +142,7 @@ export interface PlanItem {
 const ITEM_SHAPE = `{"title": string, "theme": string, "date": "AAAA-MM-DD", "format": "FEED"|"CAROUSEL"|"REELS"|"STORIES"|"PHOTO", "objective": "ALCANCE"|"AUTORIDADE"|"ENGAJAMENTO"|"CONVERSAO", "funnelStage": "TOP"|"MIDDLE"|"BOTTOM", "contentType": "EDUCATIVO"|"INSTITUCIONAL"|"COMERCIAL"|"AUTORIDADE"|"RELACIONAMENTO", "audience": string, "hook": string, "approach": string, "centralMessage": string, "cta": string, "rationale": string, "outline": string[], "caption": string (Legenda complementar: aprofunda, contextualiza ou conta a história por trás da peça e conduz ao CTA; NUNCA repete o texto que já está na arte, nos slides ou falado no vídeo; em stories, deixe vazio)}`;
 
 /** Regras garantidas por código: quantidade, formatos permitidos e datas no mês. */
-export function normalizeItems(items: PlanItem[], config: PlanConfig, year: number, month: number): PlanItem[] {
+export function normalizeItems(items: PlanItem[], config: PlanConfig, year: number, month: number, specialDates?: string[]): PlanItem[] {
   const allowed = new Set<string>(config.formats);
   const base = items
     .filter((it) => it && typeof it.title === "string")
@@ -154,12 +156,14 @@ export function normalizeItems(items: PlanItem[], config: PlanConfig, year: numb
       caption: typeof it.caption === "string" ? it.caption : "",
     }));
   // Regras garantidas pelo sistema: quantidade por formato e no máximo 1 publicação por dia
-  return assignUniqueDates(enforceFormatCounts(base, config), config, year, month);
+  return assignUniqueDates(enforceFormatCounts(base, config), config, year, month, specialDates);
 }
 
 /** Para edições pontuais: se a data já tem outra pauta, devolve o dia livre mais próximo (ou null se não houver). */
 export function freeDateNear(date: string, taken: string[], config: PlanConfig, year: number, month: number): string | null {
   const pool = eligibleDates(year, month, config.weekdays).filter((d) => !taken.includes(d));
+  // Datas flexíveis: aceita qualquer dia livre do mês pedido pelo Claude (data comemorativa)
+  if (config.flexibleDates && isDateInMonth(date, year, month) && !taken.includes(date)) return date;
   if (!pool.length) return null;
   if (isDateInMonth(date, year, month) && !taken.includes(date) && pool.includes(date)) return date;
   const t = Date.parse((isDateInMonth(date, year, month) ? date : pool[0]) + "T00:00:00Z");
@@ -198,12 +202,14 @@ export async function generatePlanWithClaude(params: {
   const brief = `${cfg}\n\n## Estratégia do mês\n${JSON.stringify(strategy)}\n\n## Datas do mês\n${events.map((e) => `- ${e.date}: ${e.title} — ${e.relevance ?? ""}`).join("\n") || "(nenhuma)"}`;
   const contentPrompt = (extra = "") =>
     `${GENERAL_RULES}\n\n${skillsText(skills, ["content-strategist"])}\n\n${ctx}\n\n## Tarefa\nVocê é o agente de CONTEÚDO. Crie o calendário editorial completo com exatamente ${config.frequency} pautas, ` +
-    `NO MÁXIMO 1 PUBLICAÇÃO POR DIA (nunca duas pautas na mesma data), usando só estas datas: ${eligibleDates(year, month, config.weekdays).join(", ")}. ` +
+    `NO MÁXIMO 1 PUBLICAÇÃO POR DIA (nunca duas pautas na mesma data), usando ${config.flexibleDates ? "como base" : "só"} estas datas: ${eligibleDates(year, month, config.weekdays).join(", ")}. ` +
+    (config.flexibleDates ? `Você PODE usar outro dia do mês quando a pauta for ligada a uma data comemorativa, sazonal ou específica listada em "Datas do mês" (ex.: publicar no próprio dia do evento), explicando na justificativa; sem esse motivo, fique nas datas base. ` : "") +
     `Alterne os formatos ao longo do mês (evite o mesmo formato em dias seguidos), ` +
     `respeitando formatos, funil, dias da semana, datas e o histórico. Equilibre conteúdos educativos, institucionais, comerciais, de autoridade e de relacionamento.\n\n${brief}${extra}\n\n` +
     `Responda só com JSON: {"items":[${ITEM_SHAPE}]}`;
   let raw = await askJson<{ items: PlanItem[] }>(sample, contentPrompt(), tierFor(skills, ["content-strategist"], "complex"), signal);
-  let items = normalizeItems(raw.items ?? [], config, year, month);
+  const special = events.map((e) => e.date);
+  let items = normalizeItems(raw.items ?? [], config, year, month, special);
   done.push(`${items.length} pautas criadas`);
 
   progress("Agente de revisão avaliando o planejamento…");
@@ -218,7 +224,7 @@ export async function generatePlanWithClaude(params: {
   if (!review.approved && blocking.length) {
     progress("Ajustando as pautas apontadas pela revisão…");
     raw = await askJson<{ items: PlanItem[] }>(sample, contentPrompt(`\n\n## Versão anterior\n${JSON.stringify(items)}\n\n## Corrija estes problemas\n${blocking.map((b) => `- pauta ${b.item}: ${b.problem} → ${b.fix}`).join("\n")}`), tierFor(skills, ["content-strategist"], "complex"), signal);
-    items = normalizeItems(raw.items ?? [], config, year, month);
+    items = normalizeItems(raw.items ?? [], config, year, month, special);
     review = await askJson(sample, reviewPrompt(items), "default", signal);
     done.push(`Ajustado — nova nota ${review.score}/10`);
   }
@@ -275,7 +281,7 @@ export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge:
     FEED: `{"headline": string, "artText": string, "caption": string, "cta": string, "hashtags": string[], "imageIds": string[]}`,
     PHOTO: `{"headline": string, "artText": string, "caption": string, "cta": string, "hashtags": string[], "imageIds": string[]}`,
     CAROUSEL: `{"headline": string, "slides": [{"title": string, "text": string, "visual": string}], "caption": string, "cta": string, "hashtags": string[], "imageIds": string[]}`,
-    REELS: `{"headline": string, "script": {"hook": string, "scenes": [{"seconds": number, "narration": string, "visual": string, "onScreenText": string}], "audio": string, "recordingTips": string[]}, "caption": string, "cta": string, "hashtags": string[]}`,
+    REELS: `{"headline": string, "script": {"hook": string, "duration": number (duração total em segundos), "narration": string (texto corrido completo da narração, do jeito que será falado), "scenes": [{"seconds": number (duração da cena), "narration": string (fala da cena), "visual": string (o que aparece / como gravar), "onScreenText": string}], "audio": string, "recordingTips": string[]}, "caption": string, "cta": string, "hashtags": string[]}`,
     STORIES: `{"headline": string, "stories": [{"text": string, "media": string, "interaction": string}], "cta": string}`,
   };
   const slugs = copySkillsFor(c.format);
@@ -356,6 +362,42 @@ export async function summarizeDocument(sample: SampleFn, title: string, text: s
 export async function testSkill(sample: SampleFn, skill: Skill, v: SkillVersion, knowledge: ClientKnowledge, prompt: string) {
   const { text } = await sample(`${GENERAL_RULES}\n\n${renderSkill(skill, v)}\n\n${clientContext(knowledge, { references: false })}\n\n## Pedido\n${prompt}`, { modelTier: TIER_BY_SKILL[v.modelTier], cache: false });
   return text;
+}
+
+/** Arquivos visuais que o Claude pode posicionar no design. */
+export function designFiles(files: ClientFile[]) {
+  return files.filter((f) => ["IMAGE", "LOGO", "GRAPHIC_ELEMENT", "TEXTURE", "ICON", "FRAME"].includes(f.kind) && f.mimeType?.startsWith("image/"));
+}
+
+/** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, a partir da copy e da identidade visual. */
+export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, instruction = ""): Promise<Design[]> {
+  const size = SIZES[c.format];
+  const pieces = c.format === "CAROUSEL" ? Math.max(1, Math.min(10, copy.slides?.length ?? 1)) : c.format === "STORIES" ? Math.max(1, Math.min(5, copy.stories?.length ?? 1)) : 1;
+  const files = designFiles(knowledge.files);
+  const fileList = files.slice(0, 40).map((f) => `- ${f.id} · ${f.kind} · ${f.title}${f.width ? ` · ${f.width}×${f.height}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`).join("\n");
+  const fonts = [knowledge.client.brand?.primaryFont, knowledge.client.brand?.secondaryFont, ...knowledge.files.filter((f) => f.kind === "FONT").map((f) => f.title)].filter(Boolean);
+  const slugs = ["art-director", "graphic-designer"];
+  const r = await askJson<{ designs?: Partial<Design>[] }>(sample,
+    `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { history: false })}\n\n## Tarefa\n` +
+    `Crie o design desta peça (${c.format}, ${size.width}×${size.height}px) em CAMADAS editáveis. Gere exatamente ${pieces} peça(s)` +
+    (c.format === "CAROUSEL" ? " — uma por slide, na ordem, com identidade consistente entre elas." : c.format === "STORIES" ? " — uma por tela." : c.format === "REELS" ? " — a capa do reels." : ".") +
+    `\nRegras: use SOMENTE as cores da identidade (HEX) e as fontes ${fonts.length ? fonts.join(", ") : "Inter"}; texto curto e legível (corpo ≥ 36px, títulos 64–120px); margem de segurança de 80px; hierarquia clara; ` +
+    `o texto da arte vem da copy (não invente outro); NÃO coloque a legenda na arte; use imagens e o logo do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas e tipografia. ` +
+    `As camadas são desenhadas na ordem (a primeira fica no fundo). Coordenadas em px a partir do canto superior esquerdo.` +
+    (instruction ? `\nOrientação da equipe: ${instruction}` : "") +
+    `\n\n## Arquivos visuais disponíveis\n${fileList || "(nenhum — use só formas e texto)"}` +
+    `\n\n## Copy aprovada para a arte\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
+    `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
+    (c.designs?.length ? `\n\n## Design atual (melhore a partir dele)\n${JSON.stringify(c.designs).slice(0, 20000)}` : "") +
+    `\n\nResponda só com JSON: {"designs": [{"name": string, "background": "#RRGGBB", "layers": [` +
+    `{"type": "rect", "name": string, "x": number, "y": number, "w": number, "h": number, "fill": "#RRGGBB", "radius": number, "opacity": number} | ` +
+    `{"type": "image", "name": string, "fileId": string, "x": number, "y": number, "w": number, "h": number, "fit": "cover"|"contain", "opacity": number} | ` +
+    `{"type": "text", "name": string, "text": string, "x": number, "y": number, "w": number, "h": number, "fontFamily": string, "fontSize": number, "fontWeight": number, "color": "#RRGGBB", "align": "left"|"center"|"right", "lineHeight": number}` +
+    `]}]}`,
+    tierFor(skills, slugs, "default"));
+  const raw = Array.isArray(r?.designs) ? r.designs : [];
+  if (!raw.length) throw new Error("O Claude não devolveu nenhuma peça. Tente de novo.");
+  return raw.slice(0, pieces).map((d, i) => sanitizeDesign(d, c.format, knowledge.client.brand ?? {}, files, i));
 }
 
 export function emptyBody(): ContentBody {

@@ -149,6 +149,9 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .table { width: 100%; border-collapse: collapse; }
 .table th { text-align: left; font-size: .74rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
 .table td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.th-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.nowrap { white-space: nowrap; }
+.plan-table td, .plan-table th { padding: 8px 10px; }
 .table tr:last-child td { border-bottom: 0; }
 .clickable { cursor: pointer; } .clickable:hover td { background: var(--surface-2); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -175,6 +178,12 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .file-meta { padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { font-size: .72rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); color: var(--fg); }
+button.chip { border: 1px solid var(--border); cursor: pointer; padding: 4px 10px; font-size: .8rem; }
+.chip-on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.actionbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); }
+.design-canvas { width: 100%; max-width: 460px; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); touch-action: none; cursor: move; align-self: center; }
+.layer-list { max-height: 220px; overflow: auto; margin-bottom: 8px; }
+.layer-list .strong { font-weight: 700; text-decoration: underline; }
 .chip-ai { background: var(--accent-soft); color: var(--accent); }
 .star { background: none; border: 0; cursor: pointer; color: var(--line); font-size: 1.1rem; line-height: 1; }
 .star-on { color: #d99a00; }

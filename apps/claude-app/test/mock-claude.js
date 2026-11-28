@@ -57,7 +57,18 @@
       const ids = [...text.matchAll(/"id":"([^"]+)"/g)].map((x) => x[1]);
       return { reply: "Feito.", operations: ids.length ? [{ action: "UPDATE", id: ids[0], changes: { format: "CAROUSEL", hook: "Gancho do chat" } }] : [] };
     }
-    if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }], audio: "acústico" }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
+    if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", duration: 15, narration: "Oi, hoje eu te mostro como nasce o nosso pão.", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }, { seconds: 12, narration: "Veja a massa", visual: "mãos sovando", onScreenText: "Fermentação natural" }], audio: "acústico", recordingTips: ["Luz natural"] }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
+    if (text.includes("em CAMADAS editáveis")) {
+      window.__designPrompt = text;
+      const n = Number(text.match(/exatamente (\d+) peça/)[1]);
+      const img = (text.match(/\n- ([a-z0-9]+) · IMAGE/) || [])[1];
+      return { designs: Array.from({ length: n }, (_, i) => ({ name: `Slide ${i + 1}`, background: "#F5EFE6", layers: [
+        { type: "rect", name: "Faixa", x: 0, y: 1000, w: 1080, h: 350, fill: "#c8902e" },
+        ...(img ? [{ type: "image", name: "Foto", fileId: img, x: 80, y: 80, w: 920, h: 600, fit: "cover" }] : []),
+        { type: "image", name: "Inventada", fileId: "nao-existe", x: 0, y: 0, w: 10, h: 10 },
+        { type: "text", name: "Título", text: "Chamada do Claude " + (i + 1), x: 80, y: 720, w: 920, h: 200, fontFamily: "Fraunces", fontSize: 96, fontWeight: 700, color: "corruim", align: "left" },
+      ] })) };
+    }
     if (text.includes("Revise este conteúdo")) return { score: 7, approved: false, issues: [{ severity: "blocking", field: "legenda", problem: "Palavra proibida", fix: "Remover" }] };
     if (text.includes("manual da marca")) { window.__lastImages = window.__pendingImages || 0; return { colors: [{ name: "Dourado", hex: "#c8902e", role: "primary" }, { name: "Café", hex: "#4A2C1A", role: "secondary" }, { name: "Inválida", hex: "dourado", role: "accent" }], primaryFont: "Fraunces", secondaryFont: "Inter", typographyNotes: "Títulos em Fraunces 600", graphicStyle: "Minimalista", textures: "Textura de papel kraft e trigo estilizado", logoUsage: "Área de proteção igual à altura do P", photographicStyle: "", visualGuidelines: "Evitar fundos poluídos", summary: "Manual da Padaria com paleta dourada.", missing: ["estilo fotográfico"] }; }
     if (text.includes("Analise esta imagem")) return { description: "Vitrine com pães", people: [], products: ["pão"], environments: ["padaria"], tags: ["vitrine", "pão"] };
@@ -77,5 +88,6 @@
     if (!ACCEPTED.test(type)) throw { code: "unsupported_type", message: "tipo não aceito: " + type }; const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, url); return { id, url, sizeBytes: blob.size, contentType: blob.type }; }, list: async () => ({ assets: [], usage: {} }), delete: async () => ({}) };
   const user = { id: async () => "u-teste", isOwner: async () => true, canEdit: async () => true, can: async () => true, me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste" };
   window.__store = store;
-  window.claude = { use: async (n) => ({ db, sample, assets, user }[n] ?? null) };
+  const downloads = { save: async (req) => { window.__downloads = (window.__downloads || []).concat([{ filename: req.filename, size: req.data.size ?? req.data.byteLength ?? req.data.length, type: req.data.type }]); return { ok: true }; } };
+  window.claude = { use: async (n) => ({ db, sample, assets, user, downloads }[n] ?? null) };
 })();

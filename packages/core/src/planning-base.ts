@@ -25,6 +25,8 @@ export interface PlanConfig {
   weekdays: number[];
   /** Quantidade por formato (opcional). Formato sem número = o Claude decide quantos. */
   formatCounts?: Partial<Record<(typeof FORMATS)[number], number>>;
+  /** Os dias da semana são a base, mas o Claude pode mover pautas para datas sazonais, comemorativas ou específicas. */
+  flexibleDates?: boolean;
   audience?: string;
   themes?: string;
   campaigns?: string;
@@ -40,6 +42,7 @@ export const DEFAULT_PLAN_CONFIG: PlanConfig = {
   funnel: { top: 50, middle: 30, bottom: 20 },
   objectives: ["ALCANCE", "ENGAJAMENTO"],
   weekdays: [1, 3, 5],
+  flexibleDates: true,
 };
 
 /** Validação leve (sem dependências) com as mesmas regras do planConfigSchema. */
@@ -84,18 +87,21 @@ type Dated = { date: string; format: (typeof FORMATS)[number] };
  * Garante no máximo 1 publicação por dia, nos dias escolhidos.
  * Mantém a data sugerida quando ela é válida e livre; as repetidas ou inválidas vão para o dia livre mais próximo.
  */
-export function assignUniqueDates<T extends Dated>(items: T[], c: PlanConfig, year: number, month: number): T[] {
+export function assignUniqueDates<T extends Dated>(items: T[], c: PlanConfig, year: number, month: number, specialDates?: string[]): T[] {
   let pool = eligibleDates(year, month, c.weekdays);
   if (pool.length < items.length) {
     // Dias escolhidos insuficientes: completa com outros dias do mês, ainda 1 por dia
     const extra = eligibleDates(year, month, [0, 1, 2, 3, 4, 5, 6]).filter((d) => !pool.includes(d));
     pool = [...pool, ...extra].sort();
   }
+  // Datas flexíveis: a data pode cair fora dos dias escolhidos — na geração, só em datas especiais do mês
+  // (comemorativas, sazonais, específicas); numa edição feita pela pessoa, em qualquer dia. Sempre 1 por dia.
+  const keep = c.flexibleDates ? [...pool, ...(specialDates ?? eligibleDates(year, month, [0, 1, 2, 3, 4, 5, 6]))] : pool;
   const used = new Set<string>();
   const out = items.map((it) => ({ ...it }));
   const pending: number[] = [];
   out.forEach((it, i) => {
-    if (pool.includes(it.date) && !used.has(it.date)) used.add(it.date);
+    if (keep.includes(it.date) && !used.has(it.date)) used.add(it.date);
     else pending.push(i);
   });
   const toTime = (d: string) => Date.parse(d + "T00:00:00Z");

@@ -16,6 +16,7 @@ export const planConfigSchema = z
       bottom: z.coerce.number().int().min(0).max(100),
     }),
     objectives: z.array(z.enum(OBJECTIVES)).min(1, "Escolha ao menos um objetivo."),
+    flexibleDates: z.boolean().optional(),
     weekdays: z.array(z.coerce.number().int().min(0).max(6)).min(1, "Escolha ao menos um dia da semana."),
     formatCounts: z.object(Object.fromEntries(FORMATS.map((f) => [f, z.number().int().min(0).optional()])) as Record<(typeof FORMATS)[number], z.ZodOptional<z.ZodNumber>>).optional(),
     audience: optText,

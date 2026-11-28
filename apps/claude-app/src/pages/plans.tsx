@@ -89,6 +89,8 @@ function ConfigForm({ value, onChange, disabled }: { value: PlanConfig; onChange
         <Field label="Publicações no mês" id="cfg-freq"><input id="cfg-freq" type="number" min={1} max={60} className="input input-narrow" value={value.frequency} onChange={(e) => set("frequency", Number(e.target.value) || 1)} /></Field>
         <div className="field"><span className="label">Dias para publicar</span>
           <div className="row wrap">{WEEKDAY_LABELS.map((d, i) => <label key={d} className="check-pill"><input type="checkbox" checked={value.weekdays.includes(i)} onChange={() => set("weekdays", toggle(value.weekdays, i).sort())} />{d}</label>)}</div>
+          <label className="check small" style={{ marginTop: 6 }}><input type="checkbox" checked={Boolean(value.flexibleDates)} onChange={(e) => set("flexibleDates", e.target.checked)} /> Claude pode ajustar os dias para datas sazonais, comemorativas ou específicas</label>
+          <span className="hint">{value.flexibleDates ? "Os dias marcados são a base; o Claude pode mover uma pauta para o dia de um evento relevante (sempre 1 por dia)." : "As pautas ficam só nos dias marcados."}</span>
         </div>
       </div>
       <div className="field"><span className="label">Formatos e quantidade de cada</span>
@@ -187,7 +189,8 @@ export function PlanDetail({ id }: { id: string }) {
   const plan = plans.data.find((x) => x.id === id);
   const client = clients.data.find((c) => c.id === plan?.clientId);
   const k = useKnowledge(plan?.clientId ?? null);
-  const [view, setView] = useState<"mes" | "lista">("mes");
+  const [view, setView] = useState<"mes" | "lista">(() => { try { return localStorage.getItem("mibia.planView") === "lista" ? "lista" : "mes"; } catch { return "mes"; } });
+  const chooseView = (v: "mes" | "lista") => { setView(v); try { localStorage.setItem("mibia.planView", v); } catch { /* sem armazenamento local */ } };
   const [selected, setSelected] = useState<string | null>(null);
   const [progress, setProgress] = useState<PlanProgress | null>(null);
   const [editingConfig, setEditingConfig] = useState(false);
@@ -280,28 +283,18 @@ export function PlanDetail({ id }: { id: string }) {
       <div className="split">
         <div className="stack grow-min">
           <div className="row between wrap">
-            <div className="row"><button className={"pill" + (view === "mes" ? " pill-on" : "")} onClick={() => setView("mes")}>Mês</button><button className={"pill" + (view === "lista" ? " pill-on" : "")} onClick={() => setView("lista")}>Lista</button></div>
+            <div className="row"><button className={"pill" + (view === "mes" ? " pill-on" : "")} aria-pressed={view === "mes"} onClick={() => chooseView("mes")}>Calendário</button><button className={"pill" + (view === "lista" ? " pill-on" : "")} aria-pressed={view === "lista"} onClick={() => chooseView("lista")}>Lista</button></div>
             <span className="small muted">{items.length} {items.length === 1 ? "pauta" : "pautas"} · {plan.events?.length ?? 0} {(plan.events?.length ?? 0) === 1 ? "data" : "datas"}</span>
           </div>
           {items.length === 0 && !generating ? (
             <Empty title="Sem pautas ainda">{editable ? "Clique em “Gerar com Claude”. Ele lê a base do cliente, o histórico e as Skills e monta o calendário." : "Aguardando geração."}</Empty>
           ) : view === "mes" ? <MonthGrid plan={plan} items={items} onPick={setSelected} /> : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead><tr><th>Data</th><th>Pauta</th><th>Formato</th><th>Funil</th><th>Objetivo</th></tr></thead>
-                <tbody>{items.map((c) => (
-                  <tr key={c.id} className="clickable" onClick={() => setSelected(c.id)}>
-                    <td className="mono small">{fmtDate(c.date)}</td><td><strong>{c.title}</strong><div className="small muted">{c.theme}</div></td>
-                    <td><span className={"fmt " + FORMAT_CLASS[c.format]}>{FORMAT_LABELS[c.format]}</span></td>
-                    <td>{c.funnelStage ? FUNNEL_LABELS[c.funnelStage] : "—"}</td><td>{OBJECTIVE_LABELS[c.objective as keyof typeof OBJECTIVE_LABELS] ?? c.objective}</td>
-                  </tr>))}</tbody>
-              </table>
-            </div>
+<PlanList plan={plan} items={items} onPick={setSelected} />
           )}
           {editable && (
             <Card title="Configuração do planejamento" actions={!editingConfig && <Button small onClick={() => setEditingConfig(true)}>Editar</Button>}>
               {editingConfig ? <ConfigEditor plan={plan} onDone={() => setEditingConfig(false)} /> : (
-                <p className="small muted">{plan.config.frequency} publicações · {plan.config.formats.map((f) => FORMAT_LABELS[f]).join(", ")} · funil {plan.config.funnel.top}/{plan.config.funnel.middle}/{plan.config.funnel.bottom} · {plan.config.weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ")}</p>
+                <p className="small muted">{plan.config.frequency} publicações · {plan.config.formats.map((f) => FORMAT_LABELS[f]).join(", ")} · funil {plan.config.funnel.top}/{plan.config.funnel.middle}/{plan.config.funnel.bottom} · {plan.config.weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ")}{plan.config.flexibleDates ? " (datas flexíveis)" : ""}</p>
               )}
             </Card>
           )}
@@ -314,6 +307,60 @@ export function PlanDetail({ id }: { id: string }) {
         </div>
       </div>
       {sel && k.knowledge && <ItemModal taken={items.filter((c) => c.id !== sel.id && c.date).map((c) => c.date!)} plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
+    </div>
+  );
+}
+
+type SortKey = "date" | "format" | "theme" | "title" | "funnel" | "objective" | "type" | "status";
+const STATUS_SHORT: Record<string, string> = { IDEA: "Pauta", COPY: "Copy", DESIGN: "Design", VALIDATION: "Validação", APPROVED: "Aprovado", TO_SCHEDULE: "Programar", DONE: "Publicado" };
+
+/** Lista do planejamento em colunas, com ordenação e filtros. */
+function PlanList({ plan, items, onPick }: { plan: Plan; items: Content[]; onPick: (id: string) => void }) {
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "date", dir: 1 });
+  const [fmt, setFmt] = useState("");
+  const [funnel, setFunnel] = useState("");
+  const [q, setQ] = useState("");
+  const events = new Map((plan.events ?? []).map((e) => [e.date, e.title]));
+  const val = (c: Content, k: SortKey): string => ({
+    date: c.date ?? "9", format: FORMAT_LABELS[c.format], theme: c.theme ?? "", title: c.title, funnel: String(["TOP", "MIDDLE", "BOTTOM"].indexOf(c.funnelStage ?? "")),
+    objective: c.objective ?? "", type: c.contentType ?? "", status: c.status,
+  })[k];
+  const rows = items
+    .filter((c) => (!fmt || c.format === fmt) && (!funnel || c.funnelStage === funnel) && (!q || `${c.title} ${c.theme ?? ""} ${c.body?.hook ?? ""}`.toLowerCase().includes(q.toLowerCase())))
+    .sort((a, b) => val(a, sort.key).localeCompare(val(b, sort.key), "pt-BR") * sort.dir || (a.date ?? "").localeCompare(b.date ?? ""));
+  const th = (k: SortKey, label: string) => (
+    <th aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+      <button className="th-sort" onClick={() => setSort({ key: k, dir: sort.key === k ? (-sort.dir as 1 | -1) : 1 })}>{label}{sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : ""}</button>
+    </th>
+  );
+  const weekday = (d?: string | null) => (d ? WEEKDAY_LABELS[new Date(d + "T00:00:00Z").getUTCDay()] : "");
+  return (
+    <div className="stack-sm">
+      <div className="row wrap">
+        <input className="input grow" aria-label="Buscar pauta" placeholder="Buscar por tema, título ou gancho" value={q} onChange={(e) => setQ(e.target.value)} />
+        <select className="input input-narrow" aria-label="Filtrar formato" value={fmt} onChange={(e) => setFmt(e.target.value)}><option value="">Todos os formatos</option>{plan.config.formats.map((f) => <option key={f} value={f}>{FORMAT_LABELS[f]}</option>)}</select>
+        <select className="input input-narrow" aria-label="Filtrar funil" value={funnel} onChange={(e) => setFunnel(e.target.value)}><option value="">Todo o funil</option>{Object.entries(FUNNEL_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+      </div>
+      <div className="table-wrap">
+        <table className="table plan-table">
+          <thead><tr>{th("date", "Data")}{th("format", "Formato")}{th("theme", "Tema")}{th("title", "Pauta")}{th("funnel", "Funil")}{th("objective", "Objetivo")}{th("type", "Tipo")}{th("status", "Etapa")}</tr></thead>
+          <tbody>
+            {rows.map((c) => (
+              <tr key={c.id} className="clickable" tabIndex={0} onClick={() => onPick(c.id)} onKeyDown={(e) => e.key === "Enter" && onPick(c.id)}>
+                <td className="mono small nowrap">{fmtDate(c.date)} <span className="muted">{weekday(c.date)}</span>{c.date && events.has(c.date) && <div className="tiny text-warn">{events.get(c.date)}</div>}</td>
+                <td><span className={"fmt " + FORMAT_CLASS[c.format]}>{FORMAT_LABELS[c.format]}</span></td>
+                <td className="small">{c.theme || "—"}</td>
+                <td><strong>{c.title}</strong>{c.body?.hook && <div className="small muted">{c.body.hook}</div>}</td>
+                <td className="small">{c.funnelStage ? FUNNEL_LABELS[c.funnelStage] : "—"}</td>
+                <td className="small">{OBJECTIVE_LABELS[c.objective as keyof typeof OBJECTIVE_LABELS] ?? c.objective ?? "—"}</td>
+                <td className="small">{CONTENT_TYPE_LABELS[c.contentType as keyof typeof CONTENT_TYPE_LABELS] ?? c.contentType ?? "—"}</td>
+                <td className="small">{STATUS_SHORT[c.status] ?? c.status}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={8} className="small muted">Nenhuma pauta com esses filtros.</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -401,7 +448,7 @@ function ItemModal({ plan, content, knowledge, editable, onClose, taken }: { tak
             <Field label="Tipo" id="it-type"><select id="it-type" className="input" disabled={!editable} value={item.contentType} onChange={(e) => set("contentType", e.target.value)}>{CONTENT_TYPES.map((f) => <option key={f} value={f}>{CONTENT_TYPE_LABELS[f]}</option>)}</select></Field>
           </div>
           {area("hook", "Gancho principal")}{area("approach", "Abordagem criativa")}{area("centralMessage", "Mensagem central")}{area("cta", "CTA")}{area("audience", "Público-alvo")}{area("rationale", "Justificativa estratégica")}
-          {item.format !== "STORIES" && <Field label="Legenda complementar" id="it-caption" hint="Complementa a peça: não repete o texto da arte, dos slides ou do vídeo"><textarea id="it-caption" rows={4} className="input" disabled={!editable} value={item.caption} onChange={(e) => set("caption", e.target.value)} /></Field>}
+          {item.format !== "STORIES" && <Field label="Legenda do post" id="it-caption" hint="Complementa a peça: não repete o texto da arte, dos slides ou do vídeo"><textarea id="it-caption" rows={4} className="input" disabled={!editable} value={item.caption} onChange={(e) => set("caption", e.target.value)} /></Field>}
           <Field label="Estrutura (slides, cenas ou telas — uma por linha)" id="it-outline"><textarea id="it-outline" rows={4} className="input" disabled={!editable} value={item.outline.join("\n")} onChange={(e) => set("outline", e.target.value.split("\n"))} /></Field>
           {editable && <div className="row"><Button variant="primary" busy={busy} onClick={save}>Salvar pauta</Button></div>}
         </div>
