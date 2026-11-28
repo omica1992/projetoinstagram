@@ -135,8 +135,15 @@ const D = "/tmp/claude-0/e2e";
   const firstCopy = copyCol.locator(".kcard").first();
   await firstCopy.locator("input[type=checkbox]").check();
   await copyCol.locator(".kcard").nth(1).locator("input[type=checkbox]").check();
-  await click("button:has-text('Mover para Design')");
-  await page.getByText("2 card(s) processados.").waitFor();
+  if (await page.locator(".bulkbar button:has-text('Gerar textos com Claude')").count()) {
+    await click(".bulkbar button:has-text('Gerar textos com Claude')");
+    await page.getByText(/Gerar textos com Claude: \d de \d/).first().waitFor({ timeout: 20000 });
+    await copyCol.locator(".kcard").first().locator("input[type=checkbox]").check();
+    await copyCol.locator(".kcard").nth(1).locator("input[type=checkbox]").check();
+  }
+  await page.locator(".bulkbar button", { hasText: "Enviar para Design (2)" }).waitFor();
+  await click(".bulkbar button:has-text('Enviar para Design')");
+  await page.getByText("Enviar para Design: 2 de 2 card(s).").waitFor();
   step("ação em massa moveu 2 cards para Design");
   await page.screenshot({ path: `${D}/42-kanban.png`, fullPage: true });
 

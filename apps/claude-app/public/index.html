@@ -178,10 +178,17 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .file-meta { padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { font-size: .72rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); color: var(--fg); }
-button.chip { border: 1px solid var(--border); cursor: pointer; padding: 4px 10px; font-size: .8rem; }
+button.chip { border: 1px solid var(--line); cursor: pointer; padding: 4px 10px; font-size: .8rem; }
 .chip-on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
-.actionbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); }
-.design-canvas { width: 100%; max-width: 460px; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); touch-action: none; cursor: move; align-self: center; }
+.actionbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.actionbar-label { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; margin-right: 2px; }
+.actionbar-sep { flex: 1 1 8px; }
+.stepper { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 0; font-size: .74rem; }
+.stepper li { padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+.stepper li.step-done { color: var(--accent); border-color: transparent; }
+.stepper li.step-done::before { content: "✓ "; }
+.stepper li.step-on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.design-canvas { width: 100%; max-width: 460px; height: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); touch-action: none; cursor: move; align-self: center; }
 .layer-list { max-height: 220px; overflow: auto; margin-bottom: 8px; }
 .layer-list .strong { font-weight: 700; text-decoration: underline; }
 .chip-ai { background: var(--accent-soft); color: var(--accent); }
@@ -224,6 +231,8 @@ button.chip { border: 1px solid var(--border); cursor: pointer; padding: 4px 10p
 .kcard-sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .kcard-title { text-align: left; background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--fg); cursor: pointer; }
 .kcard-title:hover { color: var(--accent); }
+.column-hint { font-size: .72rem; color: var(--muted); margin: -2px 4px 8px; }
+.stack-xs { display: flex; flex-direction: column; gap: 2px; }
 .bulkbar { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 58px); z-index: 10; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r); padding: 8px 12px; box-shadow: var(--shadow); }
 .slide { display: flex; gap: 10px; align-items: flex-start; }
 .slide-n { flex-shrink: 0; min-width: 28px; height: 28px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: .76rem; font-weight: 600; padding: 0 4px; }

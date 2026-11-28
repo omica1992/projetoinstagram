@@ -1,7 +1,8 @@
 import { FORMAT_LABELS, FUNNEL_LABELS } from "@mibia/core/planning-base";
 import { KANBAN_COLUMNS, statusAfterEdit, validateMove, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
-import { generateCopy, reviewContent } from "../lib/ai";
+import { generateCopy, generateDesign, reviewContent } from "../lib/ai";
+import { loadBrandFonts, type FontCatalog } from "../lib/design";
 import { audit, clean, newId, now } from "../lib/data";
 import { loadKnowledge } from "../lib/knowledge";
 import type { ClientKnowledge } from "../lib/ai";
@@ -23,6 +24,16 @@ export const REJECT_REASONS: Record<string, { label: string; category: string; s
   LACK_OF_CREATIVITY: { label: "Falta de criatividade", category: "temas", statement: "Buscar ganchos e abordagens mais criativos e menos óbvios" },
   REPETITIVE: { label: "Abordagem repetitiva", category: "temas", statement: "Evitar abordagens e ganchos repetidos de conteúdos anteriores" },
   OTHER: { label: "Outro motivo", category: "outro", statement: "" },
+};
+
+/** O que acontece em cada etapa (aparece no topo de cada coluna). */
+const STAGE_HINT: Partial<Record<ContentStatus, string>> = {
+  COPY: "Gerar e revisar o texto e a legenda",
+  DESIGN: "Criar e ajustar a arte",
+  VALIDATION: "Aprovar ou rejeitar (com motivo)",
+  APPROVED: "Pronto: mover para programar",
+  TO_SCHEDULE: "Publicar e marcar como publicado",
+  DONE: "Publicado",
 };
 
 const PRIORITY = { LOW: "Baixa", MEDIUM: "Média", HIGH: "Alta", URGENT: "Urgente" } as const;
@@ -50,23 +61,45 @@ export function ProductionPage() {
 
   const sel = cards.filter((c) => selected.has(c.id));
   const allSelected = cards.length > 0 && sel.length === cards.length;
-  async function runBulk(kind: "copy" | "approve" | "archive" | "design") {
+  // Ações em massa por etapa: cada botão só vale para os cards da etapa certa e mostra quantos serão afetados
+  type BulkKind = "copy" | "design" | "toDesign" | "toValidation" | "approve" | "toSchedule" | "publish" | "archive";
+  const BULK: Record<BulkKind, { label: string; doing: string; applies: (c: Content) => boolean; ai?: boolean }> = {
+    copy: { label: "Gerar textos com Claude", doing: "Gerando textos", applies: (c) => (c.status === "COPY" || c.status === "DESIGN") && !c.copy, ai: true },
+    design: { label: "Gerar designs com Claude", doing: "Gerando designs", applies: (c) => (c.status === "COPY" || c.status === "DESIGN") && Boolean(c.copy) && !c.designs?.length, ai: true },
+    toDesign: { label: "Enviar para Design", doing: "Enviando", applies: (c) => c.status === "COPY" && Boolean(c.copy) },
+    toValidation: { label: "Enviar para Validação", doing: "Enviando", applies: (c) => c.status === "DESIGN" },
+    approve: { label: "Aprovar", doing: "Aprovando", applies: (c) => c.status === "VALIDATION" },
+    toSchedule: { label: "Mover para Programar", doing: "Movendo", applies: (c) => c.status === "APPROVED" },
+    publish: { label: "Marcar como publicados", doing: "Marcando", applies: (c) => c.status === "TO_SCHEDULE" },
+    archive: { label: "Arquivar", doing: "Arquivando", applies: () => true },
+  };
+  async function runBulk(kind: BulkKind) {
+    const targets = sel.filter(BULK[kind].applies);
     setBulk(kind);
     let ok = 0;
-    for (const [i, c] of sel.entries()) {
-      setBulkMsg(`${i + 1} de ${sel.length}…`);
+    const fontCache = new Map<string, FontCatalog>();
+    for (const [i, c] of targets.entries()) {
+      setBulkMsg(`${i + 1} de ${targets.length}…`);
       try {
+        const ref = p.db!.doc(`contents/${c.id}`);
         if (kind === "copy") {
           if (!p.sample) throw new Error("Claude indisponível.");
           await generateForCard(c);
-        } else if (kind === "approve") {
-          if (c.status !== "VALIDATION") continue;
-          await p.db!.doc(`contents/${c.id}`).update(clean({ status: "APPROVED", approvals: [...(c.approvals ?? []), { at: now(), by: p.userId, decision: "APPROVED" }], updatedAt: now() }));
         } else if (kind === "design") {
-          validateMove({ from: c.status, to: "DESIGN", canApprove: p.canWrite });
-          await p.db!.doc(`contents/${c.id}`).update({ status: "DESIGN", updatedAt: now() });
+          if (!p.sample) throw new Error("Claude indisponível.");
+          const k = await knowledgeFor(c.clientId);
+          if (!fontCache.has(c.clientId)) fontCache.set(c.clientId, await loadBrandFonts(k.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")));
+          const designs = await generateDesign(p.sample, skills.data, k, c, c.copy!, fontCache.get(c.clientId)!);
+          await ref.update(clean({ designs, designAt: now(), status: "DESIGN", updatedAt: now() }));
+        } else if (kind === "approve") {
+          await ref.update(clean({ status: "APPROVED", approvals: [...(c.approvals ?? []), { at: now(), by: p.userId, decision: "APPROVED" }], updatedAt: now() }));
+        } else if (kind === "publish") {
+          validateMove({ from: c.status, to: "DONE", canApprove: p.canWrite });
+          await ref.update(clean({ status: "DONE", publishedAt: now(), updatedAt: now() }));
         } else {
-          await p.db!.doc(`contents/${c.id}`).update({ status: "ARCHIVED", updatedAt: now() });
+          const to: ContentStatus = kind === "toDesign" ? "DESIGN" : kind === "toValidation" ? "VALIDATION" : kind === "toSchedule" ? "TO_SCHEDULE" : "ARCHIVED";
+          if (to !== "ARCHIVED") validateMove({ from: c.status, to, canApprove: p.canWrite });
+          await ref.update({ status: to, updatedAt: now() });
         }
         ok++;
       } catch (e) {
@@ -74,8 +107,8 @@ export function ProductionPage() {
         if (["not_granted", "rate_limited"].includes((e as { code?: string })?.code ?? "")) break;
       }
     }
-    await audit(p.db, p.userId, `content.bulk.${kind}`, "Content", `Ação em massa (${kind}) em ${ok} card(s)`);
-    toast.ok(`${ok} card(s) processados.`);
+    await audit(p.db, p.userId, `content.bulk.${kind}`, "Content", `${BULK[kind].label}: ${ok} card(s)`);
+    toast.ok(`${BULK[kind].label}: ${ok} de ${targets.length} card(s).`);
     setBulk(null); setBulkMsg(""); setSelected(new Set());
   }
 
@@ -116,16 +149,27 @@ export function ProductionPage() {
         </select>
         </div>
       </div>
-      {sel.length > 0 && p.canWrite && (
-        <div className="bulkbar">
-          <strong>{sel.length} selecionado(s)</strong>
-          {p.sample && <Button small variant="primary" busy={bulk === "copy"} disabled={Boolean(bulk)} onClick={() => runBulk("copy")}>{bulk === "copy" ? `Gerando ${bulkMsg}` : "Gerar copies com Claude"}</Button>}
-          <Button small disabled={Boolean(bulk)} onClick={() => runBulk("design")}>Mover para Design</Button>
-          <Button small disabled={Boolean(bulk)} onClick={() => runBulk("approve")}>Aprovar os em Validação</Button>
-          <ConfirmButton small variant="ghost" label="Arquivar" question={`Arquivar ${sel.length}?`} confirmLabel="Arquivar" onConfirm={() => runBulk("archive")} />
-          <Button small variant="ghost" onClick={() => setSelected(new Set())}>Limpar seleção</Button>
-        </div>
-      )}
+      {sel.length > 0 && p.canWrite && (() => {
+        const byStage = KANBAN_COLUMNS.map((k) => ({ label: k.label, n: sel.filter((c) => c.status === k.status).length })).filter((x) => x.n);
+        const kinds = (Object.keys(BULK) as BulkKind[]).filter((k) => k !== "archive" && (!BULK[k].ai || p.sample) && sel.some(BULK[k].applies));
+        return (
+          <div className="bulkbar" role="toolbar" aria-label="Ações para os selecionados">
+            <div className="stack-xs">
+              <strong>{sel.length} selecionado(s)</strong>
+              <span className="tiny muted">{byStage.map((x) => `${x.n} em ${x.label}`).join(" · ")}</span>
+            </div>
+            <div className="row wrap grow">
+              {kinds.length === 0 && <span className="small muted">Nenhuma ação de etapa para estes cards.</span>}
+              {kinds.map((k, i) => {
+                const n = sel.filter(BULK[k].applies).length;
+                return <Button key={k} small variant={i === 0 ? "primary" : "secondary"} busy={bulk === k} disabled={Boolean(bulk)} onClick={() => runBulk(k)}>{bulk === k ? `${BULK[k].doing} ${bulkMsg}` : `${BULK[k].label} (${n})`}</Button>;
+              })}
+            </div>
+            <ConfirmButton small variant="ghost" label="Arquivar" question={`Arquivar ${sel.length}?`} confirmLabel="Arquivar" onConfirm={() => runBulk("archive")} />
+            <Button small variant="ghost" onClick={() => setSelected(new Set())}>Limpar seleção</Button>
+          </div>
+        );
+      })()}
       {cards.length === 0 ? <Empty title="Nenhum card na produção">Aprove um planejamento para os conteúdos aparecerem aqui.</Empty> : (
         <div className="board">
           {KANBAN_COLUMNS.map((col) => {
@@ -140,6 +184,7 @@ export function ProductionPage() {
                   </span>
                   <span className="tab-count">{list.length}</span>
                 </header>
+                <p className="column-hint">{STAGE_HINT[col.status]}</p>
                 {list.map((c) => {
                   const late = c.date && c.date < today && c.status !== "DONE";
                   return (
@@ -273,17 +318,29 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
             <Badge>{KANBAN_COLUMNS.find((k) => k.status === c.status)?.label ?? c.status}</Badge>
             <span className="small muted">{client?.name} · {fmtDate(c.date)}</span>
           </div>
+          <ol className="stepper" aria-label="Etapas do post">
+            {KANBAN_COLUMNS.map((k, i) => {
+              const cur = KANBAN_COLUMNS.findIndex((x) => x.status === c.status);
+              return <li key={k.status} className={cx(i < cur && "step-done", i === cur && "step-on")} aria-current={i === cur ? "step" : undefined}>{k.label}</li>;
+            })}
+          </ol>
           {!ro && (
             <div className="actionbar" role="toolbar" aria-label="Ações do post">
+              <span className="actionbar-label">Próximo passo</span>
               {c.status === "COPY" && !c.copy && p.sample && <Button small variant="primary" busy={busy === "gen"} onClick={generate}>Gerar texto com Claude</Button>}
-              {(c.status === "COPY" || c.status === "DESIGN") && c.copy && !c.designs?.length && <Button small variant="primary" onClick={() => setStudio(true)}>Gerar design</Button>}
-              {c.designs?.length ? <Button small onClick={() => setStudio(true)}>Abrir design ({c.designs.length})</Button> : null}
-              {c.status === "COPY" && c.copy && <Button small onClick={() => onMove(c, "DESIGN")}>Enviar para Design</Button>}
-              {c.status === "DESIGN" && <Button small variant={c.designs?.length ? "primary" : "secondary"} onClick={() => onMove(c, "VALIDATION")}>Enviar para validação</Button>}
+              {c.status === "COPY" && c.copy && <Button small variant="primary" onClick={() => onMove(c, "DESIGN")}>Texto pronto: enviar para Design</Button>}
+              {c.status === "DESIGN" && !c.designs?.length && <Button small variant="primary" onClick={() => setStudio(true)}>Gerar design</Button>}
+              {c.status === "DESIGN" && Boolean(c.designs?.length) && <Button small variant="primary" onClick={() => onMove(c, "VALIDATION")}>Arte pronta: enviar para validação</Button>}
               {c.status === "VALIDATION" && <><Button small variant="primary" onClick={approve}>Aprovar</Button><Button small variant="danger" onClick={() => setRejecting(true)}>Rejeitar</Button></>}
-              {c.status === "VALIDATION" && p.sample && c.copy && <Button small busy={busy === "rev"} onClick={review}>Revisar com Claude</Button>}
               {c.status === "APPROVED" && <Button small variant="primary" onClick={() => onMove(c, "TO_SCHEDULE")}>Mover para Programar</Button>}
               {c.status === "TO_SCHEDULE" && !publishing && <Button small variant="primary" onClick={() => setPublishing(true)}>Marcar como publicado</Button>}
+              {c.status === "DONE" && <span className="small muted">Concluído.</span>}
+              {(c.status === "COPY" || c.status === "DESIGN") && c.copy && (c.designs?.length
+                ? <Button small onClick={() => setStudio(true)}>Abrir design ({c.designs.length})</Button>
+                : c.status === "COPY" ? <Button small onClick={() => setStudio(true)}>Já gerar o design</Button> : null)}
+              {!["COPY", "DESIGN"].includes(c.status) && Boolean(c.designs?.length) && <Button small onClick={() => setStudio(true)}>Ver design ({c.designs!.length})</Button>}
+              {c.status === "VALIDATION" && p.sample && c.copy && <Button small busy={busy === "rev"} onClick={review}>Revisar com Claude</Button>}
+              <span className="actionbar-sep" />
               {(c.copy?.caption || copy.caption) && <Button small variant="ghost" onClick={copyCaption}>Copiar legenda</Button>}
               {c.planId && <Button small variant="ghost" onClick={() => go("plano-" + c.planId)}>Ver no planejamento</Button>}
               <Button small variant="ghost" onClick={() => go("cliente-" + c.clientId)}>Ver cliente</Button>

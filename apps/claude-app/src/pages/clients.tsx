@@ -1,4 +1,6 @@
 import { useApp } from "../app";
+import { readFontMeta, WEIGHT_NAMES, weightLabel, type FontMeta } from "../lib/fonts";
+import { fontFileMeta } from "../lib/design";
 import { analyzeImage, extractBrandFromManual, summarizeDocument, type ExtractedBrand } from "../lib/ai";
 import { audit, clean, newId, now } from "../lib/data";
 import { ANALYZABLE, assetErrorMessage, DOC_TYPES, DOCX_TYPE, extractText, fileType, formatBytes, IMAGE_TYPES, imageSize, renderPdfPages, uploadAsset } from "../lib/files";
@@ -420,19 +422,38 @@ function BrandManualCard({ client, manuals, onApply }: { client: Client; manuals
 /** Uma fonte enviada, com prévia no próprio tipo. */
 function FontRow({ client, file }: { client: Client; file: ClientFile }) {
   const { p } = useApp();
-  const family = "fonte-" + file.id;
+  const preview = "fonte-" + file.id;
   const [state, setState] = useState<"loading" | "ok" | "fail">("loading");
+  const [meta, setMeta] = useState<FontMeta | null>(file.fontFamily ? { family: file.fontFamily, weight: file.fontWeight ?? 400, style: file.fontStyle ?? "normal" } : null);
+  const [edit, setEdit] = useState(false);
   React.useEffect(() => {
     let alive = true;
-    const face = new FontFace(family, `url(${file.url})`);
+    const face = new FontFace(preview, `url(${file.url})`);
     face.load().then((f) => { document.fonts.add(f); if (alive) setState("ok"); }).catch(() => alive && setState("fail"));
+    // Cadastros antigos: lê família e peso do próprio arquivo
+    if (!file.fontFamily) void fontFileMeta(file).then((m) => alive && setMeta(m));
     return () => { alive = false; };
   }, [file.url]);
+  async function saveMeta(m: FontMeta) {
+    setMeta(m);
+    await p.db!.doc(`clients/${client.id}/files/${file.id}`).update({ fontFamily: m.family.trim(), fontWeight: m.weight, fontStyle: m.style }).catch((e) => toast.err(dbErrorMessage(e)));
+  }
   return (
     <li className="font-row">
       <div className="grow">
         <p className="small"><strong>{file.title}</strong> <span className="muted tiny">· {formatBytes(file.size)}</span></p>
-        <p className="font-sample" style={state === "ok" ? { fontFamily: `"${family}", sans-serif` } : undefined}>
+        {meta && !edit && (
+          <p className="tiny">Família <strong>{meta.family}</strong> · peso {weightLabel(meta.weight)}{meta.style === "italic" ? " · itálico" : ""} {p.canWrite && <button className="link" onClick={() => setEdit(true)}>corrigir</button>}</p>
+        )}
+        {meta && edit && (
+          <div className="row wrap" style={{ marginTop: 4 }}>
+            <input className="input input-narrow" aria-label={`Família de ${file.title}`} value={meta.family} onChange={(e) => setMeta({ ...meta, family: e.target.value })} />
+            <select className="input input-narrow" aria-label={`Peso de ${file.title}`} value={meta.weight} onChange={(e) => setMeta({ ...meta, weight: Number(e.target.value) })}>{Object.keys(WEIGHT_NAMES).map((w) => <option key={w} value={w}>{weightLabel(Number(w))}</option>)}</select>
+            <label className="check small"><input type="checkbox" checked={meta.style === "italic"} onChange={(e) => setMeta({ ...meta, style: e.target.checked ? "italic" : "normal" })} /> Itálico</label>
+            <Button small variant="primary" onClick={async () => { await saveMeta(meta); setEdit(false); toast.ok("Fonte atualizada."); }}>Salvar</Button>
+          </div>
+        )}
+        <p className="font-sample" style={state === "ok" ? { fontFamily: `"${preview}", sans-serif` } : undefined}>
           {state === "fail" ? "Prévia indisponível para este arquivo." : "Pão de verdade, perto de você — ABC abc 123"}
         </p>
       </div>
@@ -475,10 +496,12 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
           if (!up && !hasText) throw new Error(`"${file.name}": não foi possível ler o texto deste Word. Exporte em PDF e envie de novo.`);
         }
         const analyzable = ANALYZABLE.includes(type) && kind !== "FONT";
+        const font = kind === "FONT" ? await readFontMeta(file, file.name) : null;
         await p.db!.doc(`clients/${client.id}/files/${fid}`).set(clean({
           kind, title: file.name.replace(/\.[^.]+$/, ""), assetId: up?.id ?? "", url: up?.url ?? "", mimeType: type, size: file.size,
           width: dims?.width, height: dims?.height, tags: toList(tags).map((t) => t.toLowerCase()), aiTags: [],
           aiStatus: isDoc ? (hasText ? "PENDING" : "SKIPPED") : analyzable ? "PENDING" : "SKIPPED", favorite: false, folder: folder || undefined, hasText, createdAt: now(), createdBy: p.userId,
+          fontFamily: font?.family, fontWeight: font?.weight, fontStyle: font?.style,
         }));
         ok++;
       } catch (e) {

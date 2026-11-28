@@ -1,6 +1,6 @@
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
-import { sanitizeDesign, SIZES, type Design } from "./design";
+import { fontCatalogText, sanitizeDesign, SIZES, type Design, type FontCatalog } from "./design";
 import type { Client, ClientFile, Content, ContentBody, Copy, Format, Funnel, PlanEvent, Preference, Reference, Skill, SkillVersion, Strategy } from "./model";
 
 /**
@@ -370,21 +370,26 @@ export function designFiles(files: ClientFile[]) {
 }
 
 /** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, a partir da copy e da identidade visual. */
-export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, instruction = ""): Promise<Design[]> {
+export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, instruction = ""): Promise<Design[]> {
   const size = SIZES[c.format];
   const pieces = c.format === "CAROUSEL" ? Math.max(1, Math.min(10, copy.slides?.length ?? 1)) : c.format === "STORIES" ? Math.max(1, Math.min(5, copy.stories?.length ?? 1)) : 1;
   const files = designFiles(knowledge.files);
   const fileList = files.slice(0, 40).map((f) => `- ${f.id} · ${f.kind} · ${f.title}${f.width ? ` · ${f.width}×${f.height}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`).join("\n");
-  const fonts = [knowledge.client.brand?.primaryFont, knowledge.client.brand?.secondaryFont, ...knowledge.files.filter((f) => f.kind === "FONT").map((f) => f.title)].filter(Boolean);
   const slugs = ["art-director", "graphic-designer"];
   const r = await askJson<{ designs?: Partial<Design>[] }>(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { history: false })}\n\n## Tarefa\n` +
     `Crie o design desta peça (${c.format}, ${size.width}×${size.height}px) em CAMADAS editáveis. Gere exatamente ${pieces} peça(s)` +
     (c.format === "CAROUSEL" ? " — uma por slide, na ordem, com identidade consistente entre elas." : c.format === "STORIES" ? " — uma por tela." : c.format === "REELS" ? " — a capa do reels." : ".") +
-    `\nRegras: use SOMENTE as cores da identidade (HEX) e as fontes ${fonts.length ? fonts.join(", ") : "Inter"}; texto curto e legível (corpo ≥ 36px, títulos 64–120px); margem de segurança de 80px; hierarquia clara; ` +
+    `\nRegras: use SOMENTE as cores da identidade (HEX) e SOMENTE as fontes listadas em "Tipografia da marca", com o nome exato da família; margem de segurança de 80px. ` +
+    `\nTIPOGRAFIA (obrigatório): siga as orientações de uso da tipografia da identidade visual, se houver. Construa a hierarquia combinando família, peso e tamanho: ` +
+    `título/chamada com a fonte principal em peso forte (Black/ExtraBold/Bold, 80–130px), apoio/subtítulo em peso médio (Medium/SemiBold, 44–60px), texto corrido e detalhes em peso leve ou regular (Light/Regular, 34–42px), CTA com destaque (Bold, caixa alta se combinar com a marca). ` +
+    `Use os pesos disponíveis de cada família (fontWeight com os valores listados) e o itálico quando existir e fizer sentido; combine a fonte principal com a secundária quando houver, sem passar de 2 famílias por peça. ` +
+    `Contraste de peso e tamanho entre os níveis, entrelinha justa nos títulos (1.0–1.1) e mais aberta no texto (1.3–1.4), alinhamento consistente; mantenha a mesma escala tipográfica em todas as peças. ` +
+    `\nTexto curto e legível; ` +
     `o texto da arte vem da copy (não invente outro); NÃO coloque a legenda na arte; use imagens e o logo do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas e tipografia. ` +
     `As camadas são desenhadas na ordem (a primeira fica no fundo). Coordenadas em px a partir do canto superior esquerdo.` +
     (instruction ? `\nOrientação da equipe: ${instruction}` : "") +
+    `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}` +
     `\n\n## Arquivos visuais disponíveis\n${fileList || "(nenhum — use só formas e texto)"}` +
     `\n\n## Copy aprovada para a arte\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
@@ -392,12 +397,12 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     `\n\nResponda só com JSON: {"designs": [{"name": string, "background": "#RRGGBB", "layers": [` +
     `{"type": "rect", "name": string, "x": number, "y": number, "w": number, "h": number, "fill": "#RRGGBB", "radius": number, "opacity": number} | ` +
     `{"type": "image", "name": string, "fileId": string, "x": number, "y": number, "w": number, "h": number, "fit": "cover"|"contain", "opacity": number} | ` +
-    `{"type": "text", "name": string, "text": string, "x": number, "y": number, "w": number, "h": number, "fontFamily": string, "fontSize": number, "fontWeight": number, "color": "#RRGGBB", "align": "left"|"center"|"right", "lineHeight": number}` +
+    `{"type": "text", "name": string, "text": string, "x": number, "y": number, "w": number, "h": number, "fontFamily": string, "fontSize": number, "fontWeight": number, "fontStyle": "normal"|"italic", "uppercase": boolean, "letterSpacing": number, "color": "#RRGGBB", "align": "left"|"center"|"right", "lineHeight": number}` +
     `]}]}`,
     tierFor(skills, slugs, "default"));
   const raw = Array.isArray(r?.designs) ? r.designs : [];
   if (!raw.length) throw new Error("O Claude não devolveu nenhuma peça. Tente de novo.");
-  return raw.slice(0, pieces).map((d, i) => sanitizeDesign(d, c.format, knowledge.client.brand ?? {}, files, i));
+  return raw.slice(0, pieces).map((d, i) => sanitizeDesign(d, c.format, knowledge.client.brand ?? {}, files, i, fonts));
 }
 
 export function emptyBody(): ContentBody {

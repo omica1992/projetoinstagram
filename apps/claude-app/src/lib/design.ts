@@ -1,4 +1,5 @@
 import type { Brand, ClientFile, Format } from "./model";
+import { metaFromName, readFontMeta, WEIGHT_NAMES, type FontMeta } from "./fonts";
 
 /**
  * Designs editáveis (seção 6.5): cada peça é um conjunto de camadas (texto, forma, imagem, logo),
@@ -10,7 +11,7 @@ export interface DesignLayer {
   name: string;
   x: number; y: number; w: number; h: number;
   // texto
-  text?: string; fontFamily?: string; fontSize?: number; fontWeight?: number; color?: string; align?: "left" | "center" | "right"; lineHeight?: number;
+  text?: string; fontFamily?: string; fontSize?: number; fontWeight?: number; fontStyle?: "normal" | "italic"; letterSpacing?: number; uppercase?: boolean; color?: string; align?: "left" | "center" | "right"; lineHeight?: number;
   // forma
   fill?: string; radius?: number; opacity?: number;
   // imagem (do banco do cliente ou logo)
@@ -30,7 +31,7 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 const clamp = (n: unknown, lo: number, hi: number, d: number) => (typeof n === "number" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d);
 
 /** Corrige o que vier fora do lugar: tamanho do formato, cores em HEX, só imagens que existem, camadas dentro da peça. */
-export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Brand, files: ClientFile[], idx: number): Design {
+export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Brand, files: ClientFile[], idx: number, fonts: FontCatalog = []): Design {
   const { width, height } = SIZES[format];
   const fileIds = new Set(files.map((f) => f.id));
   const fallbackColor = brand.colors?.find((c) => c.role === "primary")?.hex ?? "#222222";
@@ -46,8 +47,13 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
       w: clamp(l.w, 10, width * 2, width), h: clamp(l.h, 10, height * 2, 100), opacity: clamp(l.opacity, 0, 1, 1),
     };
     if (type === "text") {
-      return [{ ...base, text: String(l.text ?? "").slice(0, 600), fontFamily: String(l.fontFamily || brand.primaryFont || "Inter"), fontSize: clamp(l.fontSize, 12, 300, 56),
-        fontWeight: clamp(l.fontWeight, 100, 900, 600), color: color(l.color, "#111111"), align: l.align === "center" || l.align === "right" ? l.align : "left", lineHeight: clamp(l.lineHeight, 0.8, 2, 1.15) }];
+      const fam = matchFamily(fonts, l.fontFamily) ?? fonts[0]?.family ?? String(l.fontFamily || brand.primaryFont || "Inter");
+      const entry = fonts.find((f) => f.family === fam);
+      const italic = l.fontStyle === "italic" && (!entry || entry.italic);
+      return [{ ...base, text: String(l.text ?? "").slice(0, 600), fontFamily: fam, fontSize: clamp(l.fontSize, 12, 300, 56),
+        fontWeight: nearestWeight(entry?.weights, clamp(l.fontWeight, 100, 900, 600)), fontStyle: italic ? "italic" : "normal",
+        letterSpacing: clamp(l.letterSpacing, -10, 40, 0), uppercase: Boolean(l.uppercase),
+        color: color(l.color, "#111111"), align: l.align === "center" || l.align === "right" ? l.align : "left", lineHeight: clamp(l.lineHeight, 0.8, 2, 1.15) }];
     }
     if (type === "rect") return [{ ...base, fill: color(l.fill, fallbackColor), radius: clamp(l.radius, 0, 600, 0) }];
     return [{ ...base, fileId: l.fileId, fit: l.fit === "contain" ? "contain" : "cover" }];
@@ -57,25 +63,87 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
 
 // ───────────── Fontes da marca ─────────────
 
-const loadedLinks = new Set<string>();
-/** Carrega as fontes da marca: arquivos enviados (pelo nome do arquivo) e, se existirem no Google Fonts, as da identidade. */
-export async function loadBrandFonts(brand: Brand, fontFiles: ClientFile[]) {
-  for (const fam of [brand.primaryFont, brand.secondaryFont].filter(Boolean) as string[]) {
-    const href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(fam).replace(/%20/g, "+")}:wght@400;600;700;800&display=swap`;
-    if (loadedLinks.has(href)) continue;
-    loadedLinks.add(href);
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = href;
-    document.head.appendChild(link);
-  }
-  await Promise.all(fontFiles.map(async (f) => {
-    try { const face = new FontFace(f.title, `url(${f.url})`); document.fonts.add(await face.load()); } catch { /* arquivo de fonte inválido: segue com a substituta */ }
-  }));
+/** Fontes que o design pode usar, com os pesos realmente disponíveis. */
+export interface FontEntry { family: string; weights: number[]; italic: boolean; role: "primary" | "secondary" | "extra"; source: "file" | "google" }
+export type FontCatalog = FontEntry[];
+
+const norm = (s?: string) => (s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+export function matchFamily(fonts: FontCatalog, name?: string): string | undefined {
+  const n = norm(name);
+  if (!n) return undefined;
+  return (fonts.find((f) => norm(f.family) === n) ?? fonts.find((f) => n.startsWith(norm(f.family)) || norm(f.family).startsWith(n)))?.family;
+}
+export function nearestWeight(weights: number[] | undefined, w: number) {
+  if (!weights?.length) return w;
+  return weights.reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a));
 }
 
-export function fontFamilies(brand: Brand, fontFiles: ClientFile[]) {
-  return Array.from(new Set([brand.primaryFont, brand.secondaryFont, ...fontFiles.map((f) => f.title)].filter(Boolean) as string[]));
+/** Família/peso/estilo de um arquivo de fonte já guardado (lê o arquivo quando o cadastro é antigo). */
+export async function fontFileMeta(f: ClientFile): Promise<FontMeta> {
+  if (f.fontFamily) return { family: f.fontFamily, weight: f.fontWeight ?? 400, style: f.fontStyle ?? "normal" };
+  try { const r = await fetch(f.url); if (r.ok) return await readFontMeta(await r.arrayBuffer(), f.title); } catch { /* sem acesso ao arquivo */ }
+  return metaFromName(f.title);
+}
+
+const registered = new Set<string>();
+const loadedLinks = new Set<string>();
+const ALL_WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900];
+
+/**
+ * Carrega as fontes da marca e devolve o catálogo:
+ * - arquivos enviados: cada arquivo vira um peso/estilo da sua família (Montserrat Black = Montserrat 900);
+ * - fontes da identidade que não têm arquivo: buscadas no Google Fonts, em todos os pesos que existirem.
+ */
+export async function loadBrandFonts(brand: Brand, fontFiles: ClientFile[]): Promise<FontCatalog> {
+  const catalog = new Map<string, FontEntry>();
+  const metas = await Promise.all(fontFiles.map(async (f) => ({ f, m: await fontFileMeta(f) })));
+  await Promise.all(metas.map(async ({ f, m }) => {
+    const key = `${m.family}|${m.weight}|${m.style}|${f.url}`;
+    if (!registered.has(key)) {
+      try { const face = new FontFace(m.family, `url(${f.url})`, { weight: String(m.weight), style: m.style }); document.fonts.add(await face.load()); registered.add(key); }
+      catch { return; /* arquivo inválido */ }
+    }
+    const e = catalog.get(norm(m.family)) ?? { family: m.family, weights: [], italic: false, role: "extra" as const, source: "file" as const };
+    if (!e.weights.includes(m.weight)) e.weights.push(m.weight);
+    if (m.style === "italic") e.italic = true;
+    catalog.set(norm(m.family), e);
+  }));
+  const roles: [string | undefined, FontEntry["role"]][] = [[brand.primaryFont, "primary"], [brand.secondaryFont, "secondary"]];
+  for (const [name, role] of roles) {
+    if (!name?.trim()) continue;
+    const fam = name.trim();
+    const have = [...catalog.values()].find((e) => norm(e.family) === norm(fam) || norm(fam).startsWith(norm(e.family)));
+    if (have) { have.role = role; continue; }
+    // Um link por peso: o Google recusa o pedido inteiro se um dos pesos não existir
+    const famParam = encodeURIComponent(fam).replace(/%20/g, "+");
+    const hrefs = ALL_WEIGHTS.flatMap((w) => [`https://fonts.googleapis.com/css2?family=${famParam}:wght@${w}&display=swap`, `https://fonts.googleapis.com/css2?family=${famParam}:ital,wght@1,${w}&display=swap`]);
+    await Promise.all(hrefs.map((href) => new Promise<void>((res) => {
+      if (loadedLinks.has(href)) return res();
+      loadedLinks.add(href);
+      const link = document.createElement("link");
+      link.rel = "stylesheet"; link.href = href;
+      link.onload = () => res(); link.onerror = () => res();
+      setTimeout(res, 4000);
+      document.head.appendChild(link);
+    })));
+    const weights = new Set<number>(); let italic = false;
+    document.fonts.forEach((ff) => {
+      if (norm(ff.family.replace(/["']/g, "")) !== norm(fam)) return;
+      const w = Number(ff.weight); if (w) weights.add(w);
+      if (ff.style === "italic") italic = true;
+    });
+    catalog.set(norm(fam), { family: fam, weights: weights.size ? [...weights].sort((a, b) => a - b) : [400, 700], italic, role, source: "google" });
+  }
+  await Promise.all([...catalog.values()].flatMap((e) => e.weights.map((w) => document.fonts.load(`${w} 40px "${e.family}"`).catch(() => null))));
+  const order = { primary: 0, secondary: 1, extra: 2 };
+  return [...catalog.values()].map((e) => ({ ...e, weights: e.weights.sort((a, b) => a - b) })).sort((a, b) => order[a.role] - order[b.role]);
+}
+
+/** Descrição das fontes para o Claude: família, papel e pesos disponíveis. */
+export function fontCatalogText(fonts: FontCatalog) {
+  if (!fonts.length) return "(nenhuma fonte cadastrada — use Inter 400/600/800)";
+  const role = { primary: "fonte principal", secondary: "fonte secundária", extra: "fonte adicional da marca" };
+  return fonts.map((f) => `- "${f.family}" (${role[f.role]}): pesos ${f.weights.map((w) => `${w} ${WEIGHT_NAMES[w] ?? ""}`.trim()).join(", ")}${f.italic ? "; tem itálico" : ""}`).join("\n");
 }
 
 // ───────────── Desenho ─────────────
@@ -128,12 +196,16 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
       }
     } else if (l.type === "text" && l.text) {
       const size = l.fontSize ?? 48;
-      ctx.font = `${l.fontWeight ?? 600} ${size}px "${l.fontFamily}", "Inter", sans-serif`;
+      const font = `${l.fontStyle === "italic" ? "italic " : ""}${l.fontWeight ?? 600} ${size}px "${l.fontFamily}"`;
+      // Garante que o peso/estilo exato esteja carregado antes de desenhar (senão o canvas usa a substituta)
+      await document.fonts.load(font).catch(() => null);
+      ctx.font = `${font}, "Inter", sans-serif`;
+      ctx.letterSpacing = `${l.letterSpacing ?? 0}px`;
       ctx.fillStyle = l.color ?? "#111";
       ctx.textBaseline = "top";
       ctx.textAlign = l.align ?? "left";
       const ax = l.align === "center" ? l.x + l.w / 2 : l.align === "right" ? l.x + l.w : l.x;
-      wrap(ctx, l.text, l.w).forEach((line, i) => ctx.fillText(line, ax, l.y + i * size * (l.lineHeight ?? 1.15)));
+      wrap(ctx, l.uppercase ? l.text.toLocaleUpperCase("pt-BR") : l.text, l.w).forEach((line, i) => ctx.fillText(line, ax, l.y + i * size * (l.lineHeight ?? 1.15)));
     }
     ctx.restore();
     if (l.id === selectedId) {

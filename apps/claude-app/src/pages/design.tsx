@@ -3,7 +3,8 @@ import { useApp } from "../app";
 import { designFiles, generateDesign } from "../lib/ai";
 import type { ClientKnowledge } from "../lib/ai";
 import { audit, clean, now } from "../lib/data";
-import { drawDesign, designToPng, fontFamilies, layerAt, loadBrandFonts, SIZES, type Design, type DesignLayer } from "../lib/design";
+import { drawDesign, designToPng, layerAt, loadBrandFonts, nearestWeight, SIZES, type Design, type DesignLayer, type FontCatalog } from "../lib/design";
+import { weightLabel } from "../lib/fonts";
 import type { ClientFile, Content } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { makeZip } from "../lib/zip";
@@ -26,6 +27,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const [busy, setBusy] = useState<string | null>(null);
   const [instruction, setInstruction] = useState("");
   const [fontsReady, setFontsReady] = useState(0);
+  const [fonts, setFonts] = useState<FontCatalog>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ id: string; dx: number; dy: number } | null>(null);
   const ro = !p.canWrite;
@@ -33,8 +35,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   useEffect(() => {
     knowledgeFor(c.clientId).then(async (kn) => {
       setK(kn);
-      await loadBrandFonts(kn.client.brand ?? {}, kn.files.filter((f) => f.kind === "FONT"));
-      await document.fonts?.ready;
+      setFonts(await loadBrandFonts(kn.client.brand ?? {}, kn.files.filter((f) => f.kind === "FONT")));
       setFontsReady((n) => n + 1);
     }).catch((e) => toast.err(dbErrorMessage(e)));
   }, [c.clientId]);
@@ -53,12 +54,19 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     const b = k.client.brand ?? {};
     const id = "l" + Date.now().toString(36);
     const base = { id, type, name: type === "text" ? "Texto" : type === "rect" ? "Forma" : "Imagem", x: 80, y: 80, w: d.width - 160, h: 200 };
-    const l: DesignLayer = type === "text" ? { ...base, text: "Novo texto", fontFamily: b.primaryFont || "Inter", fontSize: 64, fontWeight: 700, color: "#111111", align: "left", lineHeight: 1.15 }
+    const l: DesignLayer = type === "text" ? { ...base, text: "Novo texto", fontFamily: fonts[0]?.family || b.primaryFont || "Inter", fontSize: 64, fontWeight: nearestWeight(fonts[0]?.weights, 700), fontStyle: "normal", color: "#111111", align: "left", lineHeight: 1.15 }
       : type === "rect" ? { ...base, fill: b.colors?.[0]?.hex ?? "#0D6E5B", radius: 0, opacity: 1 }
       : { ...base, h: d.width - 160, fileId: files[0]?.id, fit: "cover" };
     if (type === "image" && !l.fileId) return toast.err("Este cliente não tem imagens no banco.");
     setD({ ...d, layers: [...d.layers, l] });
     setSel(id);
+  }
+  /** Troca famílias fora da identidade pela fonte da marca, mantendo a hierarquia (pesos próximos). */
+  function applyBrandFonts() {
+    const main = fonts[0];
+    if (!main) return;
+    setDesigns(designs.map((x) => ({ ...x, layers: x.layers.map((l) => (l.type !== "text" || fonts.some((f) => f.family === l.fontFamily) ? l : { ...l, fontFamily: main.family, fontWeight: nearestWeight(main.weights, l.fontWeight ?? 400) })) })));
+    toast.ok("Fontes da marca aplicadas. Confira e salve.");
   }
   function moveLayer(dir: -1 | 1) {
     if (!d || !layer) return;
@@ -102,7 +110,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     if (!c.copy) return toast.err("Gere ou escreva o texto do post antes do design.");
     setBusy("gen");
     try {
-      const next = await generateDesign(p.sample!, skills.data, k, c, c.copy, instruction.trim());
+      const next = await generateDesign(p.sample!, skills.data, k, c, c.copy, fonts, instruction.trim());
       setDesigns(next); setIdx(0); setSel(null);
       const st = await persist(next, designs.length ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI");
       toast.ok(isApprovedState(c.status) && st === "VALIDATION" ? "Design gerado — o conteúdo voltou para Validação." : "Design gerado. Ajuste o que quiser e salve.");
@@ -135,7 +143,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   }
   const close = onClose;
 
-  const fonts = k ? fontFamilies(k.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")) : [];
+  const fontEntry = fonts.find((f) => f.family === layer?.fontFamily);
+  const weights = fontEntry?.weights ?? [300, 400, 500, 600, 700, 800, 900];
   const colors = k?.client.brand?.colors ?? [];
   const num = (label: string, key: keyof DesignLayer, min = -5000, max = 5000) => (
     <Field label={label} id={"ly-" + key}><input id={"ly-" + key} type="number" className="input" min={min} max={max} disabled={ro} value={Number(layer?.[key] ?? 0)} onChange={(e) => setLayer({ [key]: Number(e.target.value) } as Partial<DesignLayer>)} /></Field>
@@ -160,6 +169,11 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
               <Button variant={designs.length ? "secondary" : "primary"} busy={busy === "gen"} disabled={Boolean(busy)} onClick={generate}>{designs.length ? "Refazer com Claude" : "Gerar design com Claude"}</Button>
             </div>
           )}
+          {fonts.length ? (
+            <p className="tiny muted">Tipografia da marca: {fonts.map((f) => `${f.family} (${f.weights.join("/")}${f.italic ? ", itálico" : ""})`).join(" · ")}
+              {!ro && designs.some((d) => d.layers.some((l) => l.type === "text" && !fonts.some((f) => f.family === l.fontFamily))) && <> · <button className="link" onClick={applyBrandFonts}>aplicar as fontes da marca nos textos</button></>}
+            </p>
+          ) : <Notice tone="warn">Este cliente não tem fontes na identidade visual. Cadastre a fonte principal (e os arquivos com os pesos) em Clientes › Identidade visual para o design usá-las.</Notice>}
           {!c.copy && <Notice>Este post ainda não tem texto. Gere ou escreva o conteúdo antes do design.</Notice>}
           {designs.length === 0 ? (
             <div className="stack-sm">
@@ -198,10 +212,21 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                       {layer.type === "text" && (
                         <>
                           <Field label="Texto" id="ly-text"><textarea id="ly-text" className="input" rows={3} disabled={ro} value={layer.text ?? ""} onChange={(e) => setLayer({ text: e.target.value })} /></Field>
-                          <Field label="Fonte" id="ly-font"><select id="ly-font" className="input" disabled={ro} value={layer.fontFamily} onChange={(e) => setLayer({ fontFamily: e.target.value })}>{Array.from(new Set([layer.fontFamily, ...fonts, "Inter", "Georgia", "Arial"].filter(Boolean) as string[])).map((f) => <option key={f}>{f}</option>)}</select></Field>
+                          <Field label="Fonte" id="ly-font"><select id="ly-font" className="input" disabled={ro} value={layer.fontFamily} onChange={(e) => { const f = fonts.find((x) => x.family === e.target.value); setLayer({ fontFamily: e.target.value, fontWeight: nearestWeight(f?.weights, layer.fontWeight ?? 400), fontStyle: f && !f.italic ? "normal" : layer.fontStyle }); }}>
+                            {fonts.map((f) => <option key={f.family} value={f.family}>{f.family}{f.role === "primary" ? " (principal)" : f.role === "secondary" ? " (secundária)" : ""}</option>)}
+                            {!fonts.some((f) => f.family === layer.fontFamily) && <option value={layer.fontFamily}>{layer.fontFamily} (fora da identidade)</option>}
+                          </select></Field>
                           <div className="grid-2">
                             {num("Tamanho", "fontSize", 12, 300)}
-                            <Field label="Peso" id="ly-weight"><select id="ly-weight" className="input" disabled={ro} value={layer.fontWeight} onChange={(e) => setLayer({ fontWeight: Number(e.target.value) })}>{[300, 400, 500, 600, 700, 800, 900].map((w) => <option key={w} value={w}>{w}</option>)}</select></Field>
+                            <Field label="Peso" id="ly-weight"><select id="ly-weight" className="input" disabled={ro} value={layer.fontWeight} onChange={(e) => setLayer({ fontWeight: Number(e.target.value) })}>{Array.from(new Set([...weights, layer.fontWeight ?? 400])).sort((a, z) => a - z).map((w) => <option key={w} value={w}>{weightLabel(w)}{weights.includes(w) ? "" : " — indisponível"}</option>)}</select></Field>
+                          </div>
+                          <div className="row wrap">
+                            {(fontEntry?.italic || layer.fontStyle === "italic") && <label className="check small"><input type="checkbox" disabled={ro} checked={layer.fontStyle === "italic"} onChange={(e) => setLayer({ fontStyle: e.target.checked ? "italic" : "normal" })} /> Itálico</label>}
+                            <label className="check small"><input type="checkbox" disabled={ro} checked={Boolean(layer.uppercase)} onChange={(e) => setLayer({ uppercase: e.target.checked })} /> Caixa alta</label>
+                          </div>
+                          <div className="grid-2">
+                            <Field label="Entrelinha" id="ly-lh"><input id="ly-lh" type="number" step={0.05} min={0.8} max={2} className="input" disabled={ro} value={layer.lineHeight ?? 1.15} onChange={(e) => setLayer({ lineHeight: Number(e.target.value) })} /></Field>
+                            {num("Espaçamento", "letterSpacing", -10, 40)}
                           </div>
                           <Field label="Alinhamento" id="ly-align"><select id="ly-align" className="input" disabled={ro} value={layer.align} onChange={(e) => setLayer({ align: e.target.value as DesignLayer["align"] })}><option value="left">Esquerda</option><option value="center">Centro</option><option value="right">Direita</option></select></Field>
                           {colorInput("Cor do texto", "color")}

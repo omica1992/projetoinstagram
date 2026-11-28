@@ -27,7 +27,9 @@ export interface ClientFile {
   id: string; kind: FileKind; title: string; assetId: string; url: string; mimeType: string; size: number;
   width?: number; height?: number; tags?: string[]; aiTags?: string[]; aiDescription?: string;
   aiStatus: "PENDING" | "DONE" | "ERROR" | "SKIPPED"; favorite?: boolean; folder?: string;
-  summary?: string; keyFacts?: string[]; hasText?: boolean; createdAt: string; createdBy?: string | null;
+  summary?: string; keyFacts?: string[]; hasText?: boolean;
+  /** Fontes: família, peso e estilo lidos do arquivo (editáveis). */
+  fontFamily?: string; fontWeight?: number; fontStyle?: "normal" | "italic"; createdAt: string; createdBy?: string | null;
 }
 export interface Reference {
   id: string; type: "IMAGE" | "VIDEO" | "POST_LINK" | "DESIGN" | "COPY" | "CAMPAIGN"; title: string; url?: string; fileUrl?: string; fileMime?: string;
