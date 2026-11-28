@@ -533,6 +533,44 @@ export async function adaptPieceWithPhoto(sample: SampleFn, skills: Skill[], kno
   return { ...out, id: piece.id, name: piece.name };
 }
 
+export const PROFILE_KEYS = ["businessDescription", "productsServices", "differentiators", "region", "website", "marketingGoals", "positioning", "targetAudience", "personas", "toneOfVoice", "language", "recommendedWords", "forbiddenWords", "communicationRestrictions", "objections", "currentOffers", "mainCompetitors"] as const;
+export interface ProfileSuggestion { at: string; fields: Partial<Record<(typeof PROFILE_KEYS)[number], string>>; sources: Partial<Record<(typeof PROFILE_KEYS)[number], string>>; segment?: string; missing: string[]; summary?: string }
+
+/** Lê tudo o que a equipe enviou do cliente e sugere a base de conhecimento (só com o que está nas fontes). */
+export async function analyzeClientProfile(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, sources: { docsText: string; extra: string; images: Blob[] }): Promise<Omit<ProfileSuggestion, "at">> {
+  const k = knowledge;
+  const docs = k.files.filter((f) => f.kind === "DOCUMENT" || f.kind === "BRAND_MANUAL").map((d) => `### ${d.title}\n${d.summary ?? ""}${d.keyFacts?.length ? "\n" + d.keyFacts.map((x) => `- ${x}`).join("\n") : ""}`).join("\n\n");
+  const imgs = k.files.filter((f) => f.aiDescription).slice(0, 40).map((f) => `- ${f.title}: ${f.aiDescription}${f.aiTags?.length ? ` (${f.aiTags.join(", ")})` : ""}`).join("\n");
+  const refs = k.references.slice(0, 20).map((r) => `- [${r.type}] ${r.title}${r.url ? ` (${r.url})` : ""}${r.notes ? ` · ${r.notes}` : ""}${r.content ? ` · ${r.content.slice(0, 400)}` : ""}`).join("\n");
+  const history = k.history.filter((c) => c.status !== "ARCHIVED").slice(0, 30).map((c) => `- ${c.title}${c.copy?.caption ? ` · legenda: ${c.copy.caption.slice(0, 200)}` : ""}`).join("\n");
+  const shape = PROFILE_KEYS.map((key) => `"${key}": string`).join(", ");
+  const r = await jsonWithImages<{ fields?: Record<string, unknown>; sources?: Record<string, unknown>; segment?: string; missing?: string[]; summary?: string }>(sample,
+    `${GENERAL_RULES}\n\n${skillsText(skills, ["marketing-strategist"])}\n\n## Tarefa\nVocê é estrategista de marketing montando a BASE DE CONHECIMENTO do cliente "${k.client.name}"${k.client.segment ? ` (${k.client.segment})` : ""} a partir do material enviado pela equipe.\n` +
+    `Preencha cada campo SOMENTE com o que está nas fontes abaixo (documentos, textos colados do site/redes, imagens anexadas, descrições de fotos, referências, histórico de posts). ` +
+    `Se uma informação não aparece nas fontes, deixe o campo vazio ("") e liste-o em "missing" — NUNCA invente números, preços, prêmios, depoimentos ou diferenciais. ` +
+    `Pode inferir tom de voz, linguagem e público a partir de como o cliente se comunica, deixando claro em "sources" que é inferência. ` +
+    `Escreva em português, de forma objetiva e útil para criar conteúdo. Personas: uma por linha (nome, perfil, dores e desejos). Palavras recomendadas/proibidas: separadas por vírgula. ` +
+    `Em "sources", para cada campo preenchido, diga em poucas palavras de onde veio (ex.: "PDF institucional", "bio do Instagram (print)", "inferido das legendas").` +
+    (sources.images.length ? `\n\nImagens anexadas: ${sources.images.length} print(s)/foto(s) enviados pela equipe (site, perfil, posts, materiais).` : "") +
+    `\n\n## Base atual (melhore e complete; não apague o que estiver correto)\n${JSON.stringify(k.client.profile ?? {})}` +
+    `\n\n## Identidade visual cadastrada\n${JSON.stringify(k.client.brand ?? {}).slice(0, 3000)}` +
+    (docs ? `\n\n## Documentos (resumos)\n${docs.slice(0, 30000)}` : "") +
+    (sources.docsText ? `\n\n## Texto completo dos documentos\n${sources.docsText.slice(0, 60000)}` : "") +
+    (sources.extra.trim() ? `\n\n## Material colado pela equipe (site, redes sociais, anotações)\n${sources.extra.slice(0, 40000)}` : "") +
+    (imgs ? `\n\n## Fotos do banco (descrições)\n${imgs}` : "") +
+    (refs ? `\n\n## Referências\n${refs}` : "") +
+    (history ? `\n\n## Posts já feitos\n${history}` : "") +
+    `\n\nResponda só com JSON: {"segment": string, "summary": string (2-3 frases sobre o que você entendeu do cliente), "fields": {${shape}}, "sources": {"campo": string}, "missing": string[] (campos sem informação nas fontes)}`,
+    "complex", sources.images);
+  const fields: ProfileSuggestion["fields"] = {}, src: ProfileSuggestion["sources"] = {};
+  for (const key of PROFILE_KEYS) {
+    const v = r?.fields?.[key];
+    const text = Array.isArray(v) ? v.map(String).join(", ") : typeof v === "string" ? v.trim() : "";
+    if (text) { fields[key] = text.slice(0, 4000); const s2 = r?.sources?.[key]; if (typeof s2 === "string") src[key] = s2.slice(0, 200); }
+  }
+  return { fields, sources: src, segment: typeof r?.segment === "string" ? r.segment.slice(0, 120) : undefined, missing: Array.isArray(r?.missing) ? r.missing.map(String).slice(0, 20) : [], summary: typeof r?.summary === "string" ? r.summary.slice(0, 600) : undefined };
+}
+
 export function emptyBody(): ContentBody {
   return { audience: "", hook: "", approach: "", centralMessage: "", cta: "", rationale: "", outline: [] };
 }

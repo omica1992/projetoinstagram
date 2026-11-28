@@ -317,6 +317,9 @@ button.notif-item:hover:not(:disabled), .notif-text:hover { background: var(--su
 .notif-empty { padding: 18px 12px; }
 .notif-clear { align-self: flex-end; margin: 4px 8px; }
 .notif-foot { padding: 6px 10px 8px; }
+.suggest { border: 1px solid var(--line); border-radius: var(--r); padding: 12px; background: var(--surface-2); display: flex; flex-direction: column; gap: 10px; }
+.suggest-list { display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow: auto; }
+.suggest-list li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .picker-layer { position: fixed; inset: 0; z-index: 200; background: rgba(0, 0, 40, .45); display: grid; place-items: start center; overflow: auto;
   padding: calc(env(safe-area-inset-top, 0px) + 40px) max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px)); }
 .picker-box { width: min(820px, 100%); }

@@ -1,5 +1,9 @@
 import { useApp } from "../app";
 import { DriveBrowser, DriveLink } from "./drive";
+import { analyzeClientProfile } from "../lib/ai";
+import { loadKnowledge } from "../lib/knowledge";
+import { runJob } from "../lib/jobs";
+import { useJobs } from "../ui/jobs";
 import { ClientAvatar } from "../ui/avatar";
 import { readFontMeta, WEIGHT_NAMES, weightLabel, type FontMeta } from "../lib/fonts";
 import { fontFileMeta } from "../lib/design";
@@ -196,6 +200,7 @@ function ProfileTab({ client }: { client: Client }) {
           </div>
         </div>
       </Card>
+      {!ro && <AutoFillCard client={client} form={form} setForm={setForm} basics={basics} setBasics={setBasics} />}
       <Card title="Base de conhecimento" sub="O Claude consulta tudo isto antes de criar qualquer conteúdo deste cliente.">
         <div className="grid-2">
           {PROFILE_FIELDS.map((f) => (
@@ -1053,4 +1058,100 @@ async function squareCrop(blob: Blob, side: number): Promise<Blob> {
     ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, side, side);
     return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Falha ao preparar a foto."))), "image/jpeg", 0.9));
   } finally { URL.revokeObjectURL(url); }
+}
+
+/** "Preencher com Claude": lê documentos, fotos, referências, manual e o material colado/anexado e sugere cada campo. */
+function AutoFillCard({ client, form, setForm, basics, setBasics }: {
+  client: Client; form: Record<string, string>; setForm: (f: Record<string, string>) => void;
+  basics: { name: string; segment: string; posts: string; status: Client["status"] }; setBasics: (b: { name: string; segment: string; posts: string; status: Client["status"] }) => void;
+}) {
+  const { p, skills, contents } = useApp();
+  const [extra, setExtra] = useState("");
+  const [shots, setShots] = useState<File[]>([]);
+  const jobsNow = useJobs();
+  const running = jobsNow.some((j) => j.status === "running" && j.target === client.id && j.kind === "profile");
+  const sug = client.profileSuggestion;
+  const label = (key: string) => PROFILE_FIELDS.find((f) => f.key === key)?.label ?? key;
+  function analyze() {
+    if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
+    const text = extra, images = shots.slice(0, 5);
+    void runJob({ label: `Base de conhecimento: ${client.name}`, kind: "profile", target: client.id, href: `cliente-${client.id}` }, async (step) => {
+      try {
+        step("Lendo documentos, fotos e referências do cliente…");
+        const k = await loadKnowledge(p.db!, client, contents.data);
+        const docIds = k.files.filter((f) => (f.kind === "DOCUMENT" || f.kind === "BRAND_MANUAL") && f.hasText !== false).map((f) => f.id);
+        const texts = (await Promise.all(docIds.map((id) => p.db!.doc(`clients/${client.id}/texts/${id}`).get().then((d) => (d.data() as { text?: string } | undefined)?.text ?? "").catch(() => "")))).filter(Boolean);
+        const prepared = (await Promise.all(images.map((f) => optimizeImage(f, 1400).then((r) => r.file).catch(() => f))));
+        step("Claude analisando o material e montando as sugestões…");
+        const r = await analyzeClientProfile(p.sample!, skills.data, k, { docsText: texts.join("\n\n---\n\n"), extra: text, images: prepared });
+        await p.db!.doc(`clients/${client.id}`).update(clean({ profileSuggestion: { ...r, at: now() } }));
+        await audit(p.db, p.userId, "client.knowledge.suggest", "Client", `Claude sugeriu ${Object.keys(r.fields).length} campo(s) da base de "${client.name}"`, { clientId: client.id });
+        return `${Object.keys(r.fields).length} campo(s) sugeridos — revise em Base de conhecimento.`;
+      } catch (e) { throw new Error((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e)); }
+    });
+    setExtra(""); setShots([]);
+  }
+  function use(key: string, mode: "replace" | "append") {
+    const v = sug?.fields[key as keyof typeof sug.fields] ?? "";
+    const cur = form[key]?.trim();
+    setForm({ ...form, [key]: mode === "append" && cur ? `${cur}\n${v}` : v });
+  }
+  function useAllEmpty() {
+    if (!sug) return;
+    const next = { ...form };
+    let n = 0;
+    for (const [key, v] of Object.entries(sug.fields)) if (v && !next[key]?.trim()) { next[key] = v; n++; }
+    setForm(next);
+    if (sug.segment && !basics.segment.trim()) setBasics({ ...basics, segment: sug.segment });
+    toast.ok(`${n} campo(s) vazios preenchidos. Revise e clique em Salvar.`);
+  }
+  async function discard() { await p.db!.doc(`clients/${client.id}`).update({ profileSuggestion: null }).catch((e) => toast.err(dbErrorMessage(e))); }
+  const pending = sug ? Object.entries(sug.fields).filter(([key, v]) => v && v.trim() !== (form[key] ?? "").trim()) : [];
+  return (
+    <Card title="Preencher com Claude" sub="O Claude lê os documentos, o manual da marca, as fotos, as referências e o que você colar ou anexar aqui, e sugere cada campo. Você revisa, edita e salva.">
+      <div className="stack-sm">
+        <Field label="Material extra (opcional)" id="af-extra" hint="O app não consegue abrir sites: cole aqui o texto do site, a bio e legendas do Instagram, anotações da reunião…">
+          <textarea id="af-extra" className="input" rows={4} value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="Ex.: texto da página “Sobre” do site, bio do Instagram, principais serviços e preços…" />
+        </Field>
+        <div className="row wrap">
+          <label className="btn btn-secondary btn-sm">Anexar prints (site, perfil, posts)<input type="file" accept="image/*" multiple hidden aria-label="Anexar prints para o Claude analisar" onChange={(e) => { setShots([...shots, ...Array.from(e.target.files ?? [])].slice(0, 5)); e.target.value = ""; }} /></label>
+          {shots.length > 0 && <span className="small muted">{shots.length} imagem(ns) anexada(s) <button className="link" onClick={() => setShots([])}>remover</button></span>}
+          <span className="grow" />
+          <Button variant="primary" busy={running} disabled={running || !p.sample} onClick={analyze}>{sug ? "Analisar de novo" : "Analisar e sugerir"}</Button>
+        </div>
+        {running && <Notice>⏳ O Claude está analisando. Pode sair desta tela: o aviso chega no sino quando terminar.</Notice>}
+        {sug && (
+          <div className="suggest">
+            <div className="row between wrap">
+              <div><strong className="small">Sugestões do Claude</strong> <span className="tiny muted">· {fmtDate(sug.at)}</span>{sug.summary && <p className="small muted">{sug.summary}</p>}</div>
+              <div className="row wrap">
+                {pending.length > 0 && <Button small variant="primary" onClick={useAllEmpty}>Preencher todos os campos vazios</Button>}
+                <ConfirmButton small variant="ghost" label="Descartar sugestões" question="Descartar?" confirmLabel="Descartar" onConfirm={discard} />
+              </div>
+            </div>
+            {sug.segment && !basics.segment.trim() && <p className="small">Segmento sugerido: <strong>{sug.segment}</strong> <button className="link" onClick={() => setBasics({ ...basics, segment: sug.segment! })}>usar</button></p>}
+            {pending.length === 0 ? <p className="small text-good">✓ Todas as sugestões já estão nos campos. Revise e salve.</p> : (
+              <ul className="plain-list suggest-list">
+                {pending.map(([key, v]) => {
+                  const cur = (form[key] ?? "").trim();
+                  return (
+                    <li key={key}>
+                      <div className="row between wrap"><strong className="small">{label(key)}</strong><span className="tiny muted">{sug.sources[key as keyof typeof sug.sources] ?? ""}</span></div>
+                      <p className="small pre">{v}</p>
+                      {cur && <p className="tiny muted">Atual: {cur.slice(0, 160)}{cur.length > 160 ? "…" : ""}</p>}
+                      <div className="row">
+                        <Button small onClick={() => use(key, "replace")}>{cur ? "Substituir" : "Usar"}</Button>
+                        {cur && <Button small variant="ghost" onClick={() => use(key, "append")}>Juntar ao atual</Button>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {sug.missing.length > 0 && <p className="tiny muted">Sem informação nas fontes: {sug.missing.map((m) => label(m)).join(", ")}. Envie mais material ou preencha à mão.</p>}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
 }
