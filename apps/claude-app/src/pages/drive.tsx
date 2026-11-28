@@ -224,32 +224,98 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
   );
 }
 
+/** Imagem pequena para o Claude olhar (prévia). */
+async function preview(file: Blob, side = 640): Promise<Blob | null> {
+  try { return (await optimizeImage(new File([file], "p.jpg", { type: file.type || "image/jpeg" }), side)).file; } catch { return null; }
+}
+
+/** Importa um arquivo já baixado do Drive (sem baixar de novo). */
+async function importDownloaded(p: ReturnType<typeof useApp>["p"], client: Client, f: DriveItem, original: File, extra: Partial<ClientFile>): Promise<ClientFile> {
+  const opt = await optimizeImage(original, 2160);
+  const up = await uploadAsset(p.assets!, opt.file);
+  const dims = await imageSize(opt.file);
+  const id = newId();
+  const doc = clean({
+    kind: "IMAGE", title: f.title.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: opt.file.type, size: opt.file.size,
+    width: dims?.width, height: dims?.height, aiTags: [], aiStatus: "PENDING", favorite: false, driveFileId: f.id, driveUrl: f.viewUrl,
+    createdAt: now(), createdBy: p.userId, ...extra,
+  }) as Omit<ClientFile, "id">;
+  await p.db!.doc(`clients/${client.id}/files/${id}`).set(doc as unknown as Record<string, unknown>);
+  window.dispatchEvent(new Event("mibia-storage"));
+  return { id, ...doc } as ClientFile;
+}
+
+const WANTS_IMAGES = /(imagem|imagens|foto|fotos|fotografia|retrato|pessoa|equipe|evento|cliente|produto|ambiente)/i;
+
 /**
- * Antes de criar o design: se o pedido cita algo ("fotos da equipe"), procura no Drive do cliente,
- * importa as que ainda não estão no banco e devolve o contexto com elas + uma nota para o Claude usá-las.
+ * Antes de criar o design: busca fotos na pasta do cliente no Drive e deixa o CLAUDE ESCOLHER OLHANDO para elas
+ * (nomes de câmera como "THA07274.jpg" não dizem nada). Importa só as escolhidas, já com descrição e tags,
+ * e devolve o contexto com elas + uma nota para o design usá-las.
  */
-export async function bringDriveImages(p: ReturnType<typeof useApp>["p"], k: import("../lib/ai").ClientKnowledge, text: string, onStep?: (s: string) => void, max = 4) {
+export async function bringDriveImages(
+  p: ReturnType<typeof useApp>["p"], k: import("../lib/ai").ClientKnowledge, text: string,
+  post: { title: string; theme?: string; hook?: string; format: string }, onStep?: (s: string) => void, max = 3,
+) {
+  const none = { knowledge: k, note: "", imported: 0 };
   const root = k.client.driveFolder;
-  if (!root || !p.mcp || !p.assets || !p.canWrite) return { knowledge: k, note: "", imported: 0 };
+  if (!root || !p.mcp || !p.assets || !p.canWrite || !p.sample) return none;
+  const bankPhotos = k.files.filter((f) => f.kind === "IMAGE" && f.mimeType?.startsWith("image/"));
+  // Busca no Drive quando a orientação pede imagens/algo específico, ou quando o banco quase não tem fotos
+  if (!WANTS_IMAGES.test(text) && keywordsFrom(text).length === 0 && bankPhotos.length >= 3) return none;
+
+  onStep?.("Procurando fotos na pasta do cliente no Google Drive…");
   const kws = keywordsFrom(text);
-  if (!kws.length) return { knowledge: k, note: "", imported: 0 };
-  onStep?.(`Procurando “${kws.join(", ")}” no Google Drive do cliente…`);
-  const found = (await Promise.all(kws.map((w) => findImagesFor(p.mcp!, root.id, w, 12).catch(() => [] as DriveItem[])))).flat();
   const byDrive = new Map(k.files.filter((f) => f.driveFileId).map((f) => [f.driveFileId!, f]));
-  const already = found.filter((f) => byDrive.has(f.id)).map((f) => byDrive.get(f.id)!);
-  const toImport = found.filter((f) => !byDrive.has(f.id) && Number(f.fileSize ?? 0) < 25 * 1024 * 1024).slice(0, Math.max(0, max - already.length));
-  const added: ClientFile[] = [];
-  for (const [i, f] of toImport.entries()) {
-    onStep?.(`Importando do Drive ${i + 1} de ${toImport.length}: ${f.title}…`);
-    try { added.push((await importDriveImage(p, k.client, f, { tags: kws })).file); } catch { /* segue com as outras */ }
+  const named = (await Promise.all(kws.map((w) => findImagesFor(p.mcp!, root.id, w, 8).catch(() => [] as DriveItem[])))).flat();
+  let all: DriveItem[] = [];
+  try { all = (await searchImages(p.mcp, root.id, "")).files; } catch (e) { throw new Error(driveErrorMessage(e)); }
+  const fresh = (list: DriveItem[]) => list.filter((f) => isImage(f) && !byDrive.has(f.id) && Number(f.fileSize ?? 0) < 25 * 1024 * 1024);
+  // Candidatas: primeiro as que o nome/pasta casam com o pedido; depois uma amostra espalhada da pasta
+  const pool = fresh(all);
+  const step = Math.max(1, Math.floor(pool.length / 6));
+  const spread = pool.filter((_, i) => i % step === 0);
+  const seen = new Set<string>();
+  const caps = await p.sample.limits().catch(() => null);
+  const maxLook = Math.min(6, Math.max(0, (caps?.images?.maxCount ?? 0)));
+  if (!maxLook) return { ...none, note: "(Esta visualização não permite o Claude ver imagens; importe as fotos do Drive pelo Banco de imagens.)" };
+  const candidates = [...fresh(named), ...spread].filter((f) => !seen.has(f.id) && seen.add(f.id)).slice(0, maxLook);
+  if (!candidates.length && !bankPhotos.length) return { ...none, note: "(Nenhuma foto encontrada na pasta do Drive do cliente.)" };
+
+  // Baixa as candidatas e gera prévias para o Claude olhar
+  const got: { f: DriveItem; file: File; prev: Blob }[] = [];
+  for (const [i, f] of candidates.entries()) {
+    onStep?.(`Baixando foto ${i + 1} de ${candidates.length} do Drive…`);
+    try { const file = await downloadImage(p.mcp, f); const prev = await preview(file); if (prev) got.push({ f, file, prev }); }
+    catch (e) { if (["not_in_manifest", "not_granted", "needs_reauth", "server_not_connected"].includes((e as { code?: string })?.code ?? "")) throw new Error(driveErrorMessage(e)); }
   }
-  // Também valem imagens do banco cujo nome/tags/pasta citam a palavra
-  const bank = k.files.filter((f) => f.kind === "IMAGE" && kws.some((w) => [f.title, f.folder ?? "", ...(f.tags ?? []), ...(f.aiTags ?? []), f.aiDescription ?? ""].join(" ").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(w)));
-  const chosen = Array.from(new Map([...added, ...already, ...bank].map((f) => [f.id, f])).values());
-  if (!chosen.length) return { knowledge: k, note: `(Nenhuma imagem encontrada no Drive ou no banco para "${kws.join(", ")}".)`, imported: 0 };
+  if (!got.length) return { ...none, note: "(Não consegui baixar fotos do Drive agora.)" };
+
+  onStep?.("Claude escolhendo as fotos que combinam com o post…");
+  const r = (await p.sample.json(
+    `Você é diretor de arte da agência. Escolha, entre as ${got.length} fotos anexadas (numeradas de 1 a ${got.length}, na ordem), as que melhor servem a este post do cliente ${k.client.name}.\n` +
+    `Post: ${JSON.stringify(post)}\nPedido da equipe: ${text || "(nenhum — escolha as fotos mais fortes para o tema)"}\n` +
+    `Critérios: relação com o tema, qualidade (foco, luz, composição), espaço para texto, pessoas/ambiente do próprio cliente. Escolha no máximo ${max}; pode escolher nenhuma se nada servir.\n` +
+    `Descreva TODAS as fotos (servem para o banco de imagens).\n` +
+    `Responda só com JSON: {"photos":[{"n": number, "description": string, "tags": string[], "fits": boolean, "why": string}]}`,
+    { modelTier: "default", images: got.map((x) => x.prev) })) as { photos?: { n: number; description?: string; tags?: string[]; fits?: boolean; why?: string }[] };
+  const photos = Array.isArray(r?.photos) ? r.photos : [];
+  const chosen = photos.filter((x) => x.fits && got[x.n - 1]).slice(0, max);
+
+  const added: ClientFile[] = [];
+  for (const [i, c] of chosen.entries()) {
+    const g = got[c.n - 1];
+    onStep?.(`Importando foto escolhida ${i + 1} de ${chosen.length}…`);
+    try {
+      added.push(await importDownloaded(p, k.client, g.f, g.file, {
+        aiDescription: c.description?.slice(0, 500), aiTags: (c.tags ?? []).slice(0, 12).map((t) => String(t).toLowerCase()), aiStatus: "DONE",
+        tags: kws, folder: undefined,
+      }));
+    } catch (e) { const m = assetErrorMessage(e, `"${g.f.title}"`); if (m) throw new Error(m); }
+  }
+  if (!added.length) return { ...none, note: bankPhotos.length ? "" : "(O Claude não achou fotos adequadas no Drive para este post.)" };
   return {
     knowledge: { ...k, files: [...added, ...k.files] },
-    note: `IMAGENS PEDIDAS ("${kws.join(", ")}"): use com protagonismo estas imagens do banco — ${chosen.map((f) => `${f.id} (${f.title})`).join(", ")}.`,
+    note: `FOTOS DO CLIENTE PARA ESTE POST (escolhidas no Drive): use com protagonismo — ${added.map((f) => `${f.id} (${f.aiDescription ?? f.title})`).join("; ")}.`,
     imported: added.length,
   };
 }

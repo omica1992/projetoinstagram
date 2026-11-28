@@ -132,8 +132,9 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     setBusy("gen");
     try {
       // Pedido cita imagens ("fotos da equipe")? Busca no Drive do cliente e importa antes de criar
-      const drive = useDrive ? await bringDriveImages(p, k, instruction.trim(), setStep) : { knowledge: k, note: "", imported: 0 };
-      if (drive.imported) { toast.ok(`${drive.imported} imagem(ns) trazidas do Google Drive para o banco.`); setK(drive.knowledge); }
+      const drive = useDrive ? await bringDriveImages(p, k, instruction.trim(), { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }, setStep) : { knowledge: k, note: "", imported: 0 };
+      if (drive.imported) { toast.ok(`${drive.imported} foto(s) do Google Drive escolhidas pelo Claude e trazidas para o banco.`); setK(drive.knowledge); }
+      else if (drive.note.startsWith("(")) toast.err(drive.note.slice(1, -1));
       const { designs: next, review } = await generateDesign(p.sample!, skills.data, drive.knowledge, c, c.copy, fonts, [instruction.trim(), drive.note].filter(Boolean).join("\n"), setStep);
       setDesigns(next); setIdx(0); setSel(null); setReview(review ?? null);
       const st = await persist(next, designs.length ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI");
@@ -198,7 +199,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
           {!ro && p.sample && (
             <div className="row wrap">
               <input className="input grow" aria-label="Orientação para o design" placeholder={designs.length ? "O que mudar? (ex.: foto maior, título mais curto)" : "Orientação opcional (ex.: usar a foto da equipe)"} value={instruction} onChange={(e) => setInstruction(e.target.value)} />
-              {k.client.driveFolder && p.mcp && <label className="check small" title="Se a orientação citar algo (ex.: fotos da equipe), o Claude procura na pasta do cliente no Drive e importa as imagens"><input type="checkbox" checked={useDrive} onChange={(e) => setUseDrive(e.target.checked)} /> Buscar imagens no Drive</label>}
+              {k.client.driveFolder && p.mcp && <label className="check small" title="O Claude olha as fotos da pasta do cliente no Drive, escolhe as que combinam com o post e importa só essas"><input type="checkbox" checked={useDrive} onChange={(e) => setUseDrive(e.target.checked)} /> Buscar imagens no Drive</label>}
               <Button variant={designs.length ? "secondary" : "primary"} busy={busy === "gen"} disabled={Boolean(busy)} onClick={generate}>{designs.length ? "Refazer com Claude" : "Gerar design com Claude"}</Button>
             </div>
           )}

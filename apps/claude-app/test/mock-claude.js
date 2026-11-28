@@ -73,6 +73,7 @@
       ] }));
       return review ? { score: 6, summary: "Reforcei o contraste do título e do logo", designs } : { designs };
     }
+    if (text.includes("fotos anexadas (numeradas")) { window.__pickImages = window.__pendingImages; const n = Number(text.match(/entre as (\d+) fotos/)[1]); return { photos: Array.from({ length: n }, (_, i) => ({ n: i + 1, description: "Foto " + (i + 1) + " da equipe no evento", tags: ["equipe", "evento"], fits: i < 2, why: "combina" })) }; }
     if (text.includes("Revise este conteúdo")) return { score: 7, approved: false, issues: [{ severity: "blocking", field: "legenda", problem: "Palavra proibida", fix: "Remover" }] };
     if (text.includes("manual da marca")) { window.__lastImages = window.__pendingImages || 0; return { colors: [{ name: "Dourado", hex: "#c8902e", role: "primary" }, { name: "Café", hex: "#4A2C1A", role: "secondary" }, { name: "Inválida", hex: "dourado", role: "accent" }], primaryFont: "Fraunces", secondaryFont: "Inter", typographyNotes: "Títulos em Fraunces 600", graphicStyle: "Minimalista", textures: "Textura de papel kraft e trigo estilizado", logoUsage: "Área de proteção igual à altura do P", photographicStyle: "", visualGuidelines: "Evitar fundos poluídos", summary: "Manual da Padaria com paleta dourada.", missing: ["estilo fotográfico"] }; }
     if (text.includes("Analise esta imagem")) return { description: "Vitrine com pães", people: [], products: ["pão"], environments: ["padaria"], tags: ["vitrine", "pão"] };

@@ -26,12 +26,12 @@ export function SkillsPage() {
           <h2 className="eyebrow">{g.label}</h2>
           <div className="grid-3">
             {skills.data.filter((s) => s.group === g.key).map((s) => {
-              const v = activeVersion(s);
+              const v = activeVersion(s) ?? s.versions[s.versions.length - 1];
               return (
                 <button key={s.id} className="card card-pad skill-card" onClick={() => go("skill-" + s.slug)}>
                   <div className="row between"><strong>{s.name}</strong>{s.active ? <Badge tone="good">ativa</Badge> : <Badge>desativada</Badge>}</div>
                   <p className="small muted clamp2">{v?.description}</p>
-                  <p className="tiny muted">v{s.activeVersion} · modelo {v ? TIER[v.modelTier] : "—"}{s.versions.some((x) => x.status === "DRAFT") ? " · rascunho pendente" : ""}</p>
+                  <p className="tiny muted">{s.activeVersion ? `v${s.activeVersion}` : "nova · ainda não publicada"} · modelo {v ? TIER[v.modelTier] : "—"}{s.versions.some((x) => x.status === "DRAFT") ? " · rascunho pendente" : ""}</p>
                 </button>
               );
             })}
@@ -49,7 +49,8 @@ export function SkillDetail({ slug }: { slug: string }) {
   const [editing, setEditing] = useState(false);
   if (skills.loading) return <Loading stale={skills.stale} />;
   if (!skill) return <Empty title="Skill não encontrada" action={<Button onClick={() => go("skills")}>Voltar</Button>} />;
-  const v = skill.versions.find((x) => x.version === (shownN ?? skill.activeVersion)) ?? activeVersion(skill)!;
+  // Skill nova (só rascunho) ainda não tem versão ativa: mostra a mais recente
+  const v = skill.versions.find((x) => x.version === (shownN ?? skill.activeVersion)) ?? activeVersion(skill) ?? skill.versions[skill.versions.length - 1];
   const ref = p.db!.doc(`skills/${skill.id}`);
   const admin = p.canAdmin;
 
@@ -171,7 +172,8 @@ function SkillTester({ skill, loadK }: { skill: Skill; onPick: (n: number) => vo
     try {
       const k = await loadK(clientId);
       const tested = skill.versions.find((x) => String(x.version) === vn)!;
-      const targets = tested.version === skill.activeVersion ? [tested] : [activeVersion(skill)!, tested];
+      const active = activeVersion(skill);
+      const targets = tested.version === skill.activeVersion || !active ? [tested] : [active, tested];
       const out = await Promise.all(targets.map((t) => testSkill(p.sample!, skill, t, k, prompt).then((text) => ({ label: t.version === skill.activeVersion ? `Ativa (v${t.version})` : `Testada (v${t.version})`, text }))));
       setResults(out);
     } catch (e) { toast.err(sampleErrorMessage(e)); } finally { setBusy(false); }

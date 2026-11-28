@@ -93,7 +93,7 @@ export function clientContext(k: ClientKnowledge, opts: { history?: boolean; ref
 }
 
 function skillsText(skills: Skill[], slugs: string[]) {
-  return slugs.map((s) => skills.find((x) => x.slug === s && x.active)).filter(Boolean).map((s) => renderSkill(s!)).join("\n\n");
+  return slugs.map((s) => skills.find((x) => x.slug === s && x.active)).filter(Boolean).map((s) => renderSkill(s!)).filter(Boolean).join("\n\n");
 }
 function tierFor(skills: Skill[], slugs: string[], fallback: Tier = "default"): Tier {
   const v = skills.find((x) => x.slug === slugs[0] && x.active);
@@ -202,7 +202,7 @@ export async function generatePlanWithClaude(params: {
   progress("Agente de conteúdo montando o calendário…");
   const brief = `${cfg}\n\n## Estratégia do mês\n${JSON.stringify(strategy)}\n\n## Datas do mês\n${events.map((e) => `- ${e.date}: ${e.title} — ${e.relevance ?? ""}`).join("\n") || "(nenhuma)"}`;
   const contentPrompt = (extra = "") =>
-    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-strategist"])}\n\n${ctx}\n\n## Tarefa\nVocê é o agente de CONTEÚDO. Crie o calendário editorial completo com exatamente ${config.frequency} pautas, ` +
+    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-strategist", "hook-writer"])}\n\n${ctx}\n\n## Tarefa\nVocê é o agente de CONTEÚDO. Crie o calendário editorial completo com exatamente ${config.frequency} pautas, ` +
     `NO MÁXIMO 1 PUBLICAÇÃO POR DIA (nunca duas pautas na mesma data), usando ${config.flexibleDates ? "como base" : "só"} estas datas: ${eligibleDates(year, month, config.weekdays).join(", ")}. ` +
     (config.flexibleDates ? `Você PODE usar outro dia do mês quando a pauta for ligada a uma data comemorativa, sazonal ou específica listada em "Datas do mês" (ex.: publicar no próprio dia do evento), explicando na justificativa; sem esse motivo, fique nas datas base. ` : "") +
     `Alterne os formatos ao longo do mês (evite o mesmo formato em dias seguidos), ` +
@@ -266,15 +266,21 @@ export async function planChat(sample: SampleFn, skills: Skill[], knowledge: Cli
 // ─────────────────────────── Produção ───────────────────────────
 
 const COPY_SKILLS: Record<Format, string[]> = {
-  FEED: ["copywriter", "social-media-editor"],
-  PHOTO: ["copywriter", "social-media-editor"],
-  CAROUSEL: ["carousel-specialist", "copywriter", "social-media-editor"],
-  REELS: ["reels-scriptwriter", "storytelling-specialist", "social-media-editor"],
-  STORIES: ["copywriter", "social-media-editor"],
+  FEED: ["copywriter", "hook-writer", "social-media-editor", "instagram-seo"],
+  PHOTO: ["copywriter", "hook-writer", "social-media-editor", "instagram-seo"],
+  CAROUSEL: ["carousel-specialist", "hook-writer", "copywriter", "social-media-editor", "instagram-seo"],
+  REELS: ["reels-scriptwriter", "hook-writer", "storytelling-specialist", "social-media-editor", "instagram-seo"],
+  STORIES: ["story-writer", "hook-writer", "copywriter", "social-media-editor"],
+};
+/** Skill do tipo de conteúdo da pauta (educativo, bastidores, prova social). Só entra se estiver publicada. */
+const TYPE_SKILLS: Record<string, string> = {
+  EDUCATIVO: "educational-content", INSTITUCIONAL: "behind-the-scenes", RELACIONAMENTO: "behind-the-scenes",
+  COMERCIAL: "social-proof", AUTORIDADE: "social-proof",
 };
 
-export function copySkillsFor(format: Format) {
-  return COPY_SKILLS[format];
+export function copySkillsFor(format: Format, contentType?: string | null) {
+  const extra = contentType ? TYPE_SKILLS[contentType] : undefined;
+  return extra ? [...COPY_SKILLS[format], extra] : COPY_SKILLS[format];
 }
 
 export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, instruction = "", signal?: AbortSignal): Promise<Copy> {
@@ -285,7 +291,7 @@ export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge:
     REELS: `{"headline": string, "script": {"hook": string, "duration": number (duração total em segundos), "narration": string (texto corrido completo da narração, do jeito que será falado), "scenes": [{"seconds": number (duração da cena), "narration": string (fala da cena), "visual": string (o que aparece / como gravar), "onScreenText": string}], "audio": string, "recordingTips": string[]}, "caption": string, "cta": string, "hashtags": string[]}`,
     STORIES: `{"headline": string, "stories": [{"text": string, "media": string, "interaction": string}], "cta": string}`,
   };
-  const slugs = copySkillsFor(c.format);
+  const slugs = copySkillsFor(c.format, c.contentType);
   return askJson<Copy>(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { files: true })}\n\n## Tarefa\n` +
     `Produza o conteúdo final desta pauta no formato ${c.format}. Siga o briefing; use imagens do banco do cliente quando fizer sentido (cite os ids em imageIds). ` +

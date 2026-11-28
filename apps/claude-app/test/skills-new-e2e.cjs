@@ -1,0 +1,41 @@
+const { chromium } = require("playwright");
+const fs = require("fs");
+(async () => {
+  const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1300, height: 900 } });
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+  const step = (m) => console.log("✓", m);
+  await page.goto("http://localhost:8090/harness.html"); await page.getByText("Painel da operação").waitFor();
+  const skills = JSON.parse(fs.readFileSync("/tmp/claude-0/site/skills.json", "utf8"));
+  await page.evaluate(async (skills) => { const db = await window.claude.use("db");
+    for (const s of skills) { const { id, ...r } = s; await db.doc("skills/" + id).set(r); }
+    await db.doc("skills/hook-writer").set({ slug: "hook-writer", name: "Ganchos", group: "CREATION", active: true, activeVersion: 0, versions: [{ version: 1, status: "DRAFT", note: "Nova", at: "2026-11-28", by: null, description: "Cria ganchos", expertise: "x", methodology: "MÉTODO-GANCHO", qualityCriteria: ["a"], constraints: ["b"], outputFormat: "c", examples: "", requiredContext: [], allowedTools: [], validationRules: [], modelTier: "STANDARD" }] });
+    await db.doc("clients/c1").set({ name: "Padaria", status: "ACTIVE", profile: {}, brand: {}, createdAt: "2026-01-01" });
+    await db.doc("contents/p1").set({ clientId: "c1", status: "COPY", title: "Pauta", date: "2026-12-05", format: "FEED", contentType: "EDUCATIVO", body: { hook: "x" }, createdAt: "2026-11-01" });
+  }, skills);
+  await page.evaluate(() => (location.hash = "skills"));
+  await page.locator(".skill-card", { hasText: "ainda não publicada" }).waitFor();
+  await page.evaluate(() => (location.hash = "skill-hook-writer"));
+  await page.getByText("MÉTODO-GANCHO").waitFor();
+  step("Skill nova (só rascunho) aparece e abre sem erro");
+  // Antes de publicar, a geração de copy não usa a Skill nova
+  await page.evaluate(() => (location.hash = "producao"));
+  await page.locator(".kcard-title", { hasText: "Pauta" }).click();
+  await page.click(".actionbar button:has-text('Gerar texto com Claude')"); await page.getByText("Copy gerada.").first().waitFor();
+  let pr = await page.evaluate(() => window.__samples[window.__samples.length - 1]);
+  if (pr.includes("MÉTODO-GANCHO")) throw new Error("rascunho não deveria entrar na geração");
+  step("rascunho não entra nas gerações");
+  await page.click("button[aria-label='Fechar']");
+  await page.evaluate(() => (location.hash = "skill-hook-writer"));
+  await page.click("button:has-text('Publicar')"); await page.click(".confirm button:has-text('Publicar')");
+  await page.getByText("v1 publicada.").waitFor();
+  await page.evaluate(() => (location.hash = "producao"));
+  await page.locator(".kcard-title", { hasText: "Pauta" }).click();
+  const before = await page.evaluate(() => window.__samples.length);
+  await page.click(".modal button:has-text('Gerar de novo')");
+  await page.waitForFunction((n) => window.__samples.length > n, before);
+  pr = await page.evaluate(() => window.__samples[window.__samples.length - 1]);
+  if (!pr.includes("MÉTODO-GANCHO")) throw new Error("Skill publicada deveria entrar na geração");
+  step("depois de publicada, entra na geração de copy");
+  console.log(errors.length ? "ERROS: " + errors.join(" | ") : "✓ sem erros de JavaScript");
+  await b.close();
+})().catch((e) => { console.error("✗", e.message.split("\n")[0]); process.exit(1); });
