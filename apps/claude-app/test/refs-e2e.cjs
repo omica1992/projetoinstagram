@@ -1,0 +1,55 @@
+const { chromium } = require("playwright");
+const B = "http://localhost:8090/harness.html";
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const step = (m) => console.log("✓", m);
+  const refs = () => page.evaluate(async () => { const db = await window.claude.use("db"); return (await db.collection("clients/c1/references").get()).docs.map((d) => ({ id: d.id, ...d.data() })); });
+  try {
+    await page.goto(B); await page.getByText("Painel da operação").waitFor();
+    await page.evaluate(async () => { const db = await window.claude.use("db"); await db.doc("clients/c1").set({ name: "Beleg", status: "ACTIVE", profile: {}, brand: {}, createdAt: "2026-01-01" }); });
+    await page.evaluate(() => (location.hash = "cliente-c1"));
+    await page.getByRole("tab", { name: /Referências/ }).click();
+    await page.selectOption("#rf-type", "DESIGN");
+    await page.fill("#rf-title", "Ref Design");
+    await page.setInputFiles("label:has-text('Anexar imagem') input[type=file]", { name: "ref.png", mimeType: "image/png", buffer: PNG });
+    await page.click("button:has-text('Salvar referência')");
+    await page.getByText("Referência salva.").waitFor();
+    let [r] = await refs();
+    if (!r.fileUrl || !r.fileAssetId) throw new Error("arquivo não guardado: " + JSON.stringify(r));
+    step("referência com arquivo criada");
+    await page.getByRole("button", { name: "Editar", exact: true }).click();
+    await page.getByText("Editando: Ref Design").waitFor();
+    await page.fill("#rf-title", "Ref Design editada");
+    await page.fill("#rf-notes", "Tipografia grande");
+    await page.click("button:has-text('Excluir arquivo')");
+    await page.getByText("Arquivo será removido").waitFor();
+    await page.click("button:has-text('Salvar alterações')");
+    // sem link nem texto, removendo o arquivo deve recusar
+    await page.getByText("Informe um link, um arquivo ou o texto da referência.").waitFor();
+    await page.fill("#rf-url", "https://behance.net/x");
+    await page.click("button:has-text('Salvar alterações')");
+    await page.getByText("Referência atualizada.").waitFor();
+    [r] = await refs();
+    if (r.title !== "Ref Design editada" || r.notes !== "Tipografia grande" || r.fileUrl || r.fileAssetId) throw new Error("edição: " + JSON.stringify(r));
+    step("editar título/observações e excluir o arquivo anexado");
+    await page.getByRole("button", { name: "Editar", exact: true }).click();
+    await page.setInputFiles("label:has-text('Anexar imagem') input[type=file]", { name: "novo.png", mimeType: "image/png", buffer: PNG });
+    await page.click("button:has-text('Salvar alterações')");
+    await page.getByText("Referência atualizada.").first().waitFor();
+    await page.waitForTimeout(300);
+    [r] = await refs();
+    if (!r.fileUrl || r.fileName !== "novo.png") throw new Error("troca de arquivo: " + JSON.stringify(r));
+    step("anexar arquivo novo na edição");
+    const log = await page.evaluate(async () => { const db = await window.claude.use("db"); return (await db.collection("audit").get()).docs.map((d) => d.data().action); });
+    if (!log.includes("reference.update")) throw new Error("auditoria: " + log);
+    if (!(await page.evaluate(() => (window.__deleted || []).length >= 1))) throw new Error("arquivo antigo não saiu do armazenamento");
+    step("edição registrada na auditoria");
+    if (errors.length) throw new Error(errors.join("\n"));
+    step("sem erros de JavaScript");
+  } catch (e) { console.log("✗", e.message); process.exitCode = 1; }
+  await browser.close();
+})();

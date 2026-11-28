@@ -481,6 +481,34 @@ button.notif-item:hover:not(:disabled), .notif-text:hover { background: var(--su
 .event-date strong { font-size: 1.15rem; color: var(--yellow); }
 .event-date span { font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; }
 @media (max-width: 760px) { .feed-layout { grid-template-columns: 1fr; } .plan-stats { gap: 10px 18px; } }
+
+/* ───── Cliente: cabeçalho e navegação das seções ───── */
+.card-editing { box-shadow: 0 0 0 2px var(--accent); }
+.ref-attach { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; border: 1px dashed var(--line); background: var(--surface-2); }
+.ref-attach-off { opacity: .75; border-color: var(--bad); background: var(--bad-soft); }
+.ref-attach-off .ref-attach-img { filter: grayscale(1); }
+.ref-attach-img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; }
+.ref-attach-icon { font-size: 1.4rem; }
+.client-hero { display: flex; align-items: center; gap: 18px; padding: 18px 20px; flex-wrap: wrap; }
+.client-hero h1 { margin: 0; line-height: 1.15; }
+.client-hero-main { display: flex; flex-direction: column; gap: 4px; }
+.client-hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kb-meter { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.kb-meter-bar { width: 160px; height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; display: block; }
+.kb-meter-bar span { display: block; height: 100%; border-radius: 99px; }
+.kb-meter-bar .good { background: var(--good); } .kb-meter-bar .mid { background: var(--amber); } .kb-meter-bar .low { background: var(--bad); }
+.client-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.client-tab { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); cursor: pointer; font: inherit; text-align: left; min-width: 0; transition: border-color .15s, background .15s; }
+.client-tab:hover { border-color: var(--accent); }
+.client-tab-icon { flex-shrink: 0; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.client-tab-text { display: flex; flex-direction: column; min-width: 0; }
+.client-tab-label { font-size: .84rem; font-weight: 600; line-height: 1.2; }
+.client-tab-hint { font-size: .72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.client-tab-on { background: var(--navy); border-color: var(--navy); color: #fff; }
+.client-tab-on .client-tab-icon { background: var(--yellow); color: var(--navy); }
+.client-tab-on .client-tab-hint { color: rgba(255,255,255,.7); }
+@media (max-width: 1100px) { .client-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .client-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); } .client-tab-hint { display: none; } }
 </style>
 <div id="root"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>

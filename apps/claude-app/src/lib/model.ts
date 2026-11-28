@@ -34,8 +34,8 @@ export interface ClientFile {
   driveFileId?: string; driveUrl?: string; createdAt: string; createdBy?: string | null;
 }
 export interface Reference {
-  id: string; type: "IMAGE" | "VIDEO" | "POST_LINK" | "DESIGN" | "COPY" | "CAMPAIGN"; title: string; url?: string; fileUrl?: string; fileMime?: string;
-  content?: string; theme?: string; format?: string; style?: string; notes?: string; createdAt: string;
+  id: string; type: "IMAGE" | "VIDEO" | "POST_LINK" | "DESIGN" | "COPY" | "CAMPAIGN"; title: string; url?: string; fileUrl?: string; fileMime?: string; fileAssetId?: string; fileName?: string;
+  content?: string; theme?: string; format?: string; style?: string; notes?: string; createdAt: string; updatedAt?: string;
 }
 export interface Preference { id: string; category: string; statement: string; source: "FEEDBACK" | "MANUAL"; weight: number; active: boolean; createdAt: string }
 

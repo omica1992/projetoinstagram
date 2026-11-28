@@ -14,9 +14,10 @@ import { ANALYZABLE, assetErrorMessage, DOC_TYPES, DOCX_TYPE, extractText, fileT
 import { useKnowledge } from "../lib/knowledge";
 import type { Brand, BrandColor, Client, ClientFile, FileKind, Profile, Reference } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
-import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, Loading, Modal, Notice, Tabs, toast } from "../ui/kit";
+import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, Loading, Modal, Notice, toast } from "../ui/kit";
+import { Icon } from "../ui/icon";
 
-const { useState, useMemo } = React;
+const { useState, useMemo, useRef } = React;
 
 const PROFILE_FIELDS: { key: keyof Profile; label: string; rows?: number; list?: boolean; hint?: string }[] = [
   { key: "businessDescription", label: "Descrição do negócio", rows: 3 },
@@ -124,6 +125,8 @@ function NewClientModal({ onClose }: { onClose: () => void }) {
 
 // ───────────────────────── Detalhe ─────────────────────────
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
 type Tab = "base" | "identidade" | "imagens" | "documentos" | "referencias" | "preferencias";
 
 export function ClientDetail({ id }: { id: string }) {
@@ -135,24 +138,38 @@ export function ClientDetail({ id }: { id: string }) {
   if (!client) return <Empty title="Cliente não encontrado" action={<Button onClick={() => go("clientes")}>Voltar para clientes</Button>} />;
   const images = k.files.filter((f) => f.kind === "IMAGE" || f.kind === "VIDEO");
   const docs = k.files.filter((f) => f.kind === "DOCUMENT");
+  const pct = completeness(client.profile);
+  const TABS: { value: Tab; label: string; icon: string; count?: number; hint: string }[] = [
+    { value: "base", label: "Base de conhecimento", icon: "book-open", hint: `${pct}% completa` },
+    { value: "identidade", label: "Identidade visual", icon: "palette", hint: plural(client.brand?.colors?.length ?? 0, "cor", "cores") + " · " + plural(k.files.filter((f) => !["IMAGE", "VIDEO", "DOCUMENT"].includes(f.kind)).length, "arquivo", "arquivos") },
+    { value: "imagens", label: "Banco de imagens", icon: "image", count: images.length, hint: images.length ? plural(images.length, "arquivo", "arquivos") : "vazio" },
+    { value: "documentos", label: "Documentos", icon: "file-text", count: docs.length, hint: docs.length ? plural(docs.length, "arquivo", "arquivos") : "vazio" },
+    { value: "referencias", label: "Referências", icon: "star", count: k.references.length, hint: k.references.length ? plural(k.references.length, "salva", "salvas") : "nenhuma" },
+    { value: "preferencias", label: "Aprendizados", icon: "lightbulb", count: k.preferences.filter((x) => x.active).length, hint: plural(k.preferences.filter((x) => x.active).length, "ativo", "ativos") },
+  ];
   return (
     <div className="stack">
-      <div className="page-head">
-        <div>
-          <a href="#clientes" className="back" onClick={(e) => { e.preventDefault(); go("clientes"); }}>← Clientes</a>
-          <div className="client-title"><AvatarEditor client={client} /><h1>{client.name}</h1></div>
-          <p className="muted">{client.segment || "Segmento não informado"} · base {completeness(client.profile)}% completa</p>
+      <a href="#clientes" className="back" onClick={(e) => { e.preventDefault(); go("clientes"); }}>← Clientes</a>
+      <section className="client-hero card">
+        <AvatarEditor client={client} />
+        <div className="grow-min client-hero-main">
+          <h1>{client.name}</h1>
+          <p className="muted small">{client.segment || "Segmento não informado"}{client.contractedPostsPerMonth ? ` · ${client.contractedPostsPerMonth} posts/mês` : ""}{client.status !== "ACTIVE" ? " · inativo" : ""}</p>
+          <div className="kb-meter" title="Quanto da base de conhecimento está preenchida">
+            <span className="kb-meter-bar"><span style={{ width: `${pct}%` }} className={pct >= 70 ? "good" : pct >= 40 ? "mid" : "low"} /></span>
+            <span className="tiny muted">Base {pct}% completa{pct < 70 ? " — quanto mais completa, melhores as criações do Claude" : ""}</span>
+          </div>
         </div>
-        <div className="row wrap"><DriveLink client={client} /><Button onClick={() => go("planejamento")}>Planejamentos</Button></div>
-      </div>
-      <Tabs<Tab> value={tab} onChange={setTab} tabs={[
-        { value: "base", label: "Base de conhecimento" },
-        { value: "identidade", label: "Identidade visual" },
-        { value: "imagens", label: "Banco de imagens", count: images.length },
-        { value: "documentos", label: "Documentos", count: docs.length },
-        { value: "referencias", label: "Referências", count: k.references.length },
-        { value: "preferencias", label: "Aprendizados", count: k.preferences.filter((x) => x.active).length },
-      ]} />
+        <div className="client-hero-actions"><DriveLink client={client} /><Button onClick={() => go("planejamento")}>Planejamentos</Button></div>
+      </section>
+      <nav className="client-tabs" role="tablist" aria-label="Seções do cliente">
+        {TABS.map((t) => (
+          <button key={t.value} role="tab" aria-selected={tab === t.value} className={cx("client-tab", tab === t.value && "client-tab-on")} onClick={() => setTab(t.value)}>
+            <span className="client-tab-icon"><Icon name={t.icon} size={18} /></span>
+            <span className="client-tab-text"><span className="client-tab-label">{t.label}</span><span className="client-tab-hint">{t.hint}</span></span>
+          </button>
+        ))}
+      </nav>
       {tab === "base" && <ProfileTab client={client} />}
       {tab === "identidade" && <BrandTab client={client} files={k.files} />}
       {tab === "imagens" && <ImagesTab client={client} files={images} />}
@@ -895,20 +912,51 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<Reference["type"] | "">("");
+  // Edição: a referência aberta no formulário e se o arquivo anexado dela deve sair
+  const [editing, setEditing] = useState<Reference | null>(null);
+  const [dropFile, setDropFile] = useState(false);
+  const formRef = useRef<HTMLDivElement>(null);
+  function startEdit(r: Reference) {
+    setEditing(r); setFile(null); setDropFile(false);
+    setForm({ type: r.type, title: r.title, url: r.url ?? "", content: r.content ?? "", theme: r.theme ?? "", format: r.format ?? "", style: r.style ?? "", notes: r.notes ?? "" });
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+  function cancelEdit() { setEditing(null); setForm(blank); setFile(null); setDropFile(false); }
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (form.title.trim().length < 2) return toast.err("Informe um título.");
     if (form.url && !/^https:\/\//.test(form.url)) return toast.err("O link precisa começar com https://");
-    if (!form.url && !form.content && !file) return toast.err("Informe um link, um arquivo ou o texto da referência.");
+    const keepsFile = Boolean(editing?.fileUrl) && !dropFile;
+    if (!form.url && !form.content && !file && !keepsFile) return toast.err("Informe um link, um arquivo ou o texto da referência.");
     setBusy(true);
     try {
-      let fileUrl: string | undefined, fileMime: string | undefined;
-      if (file) { if (!p.assets) throw new Error("Envio de arquivos só para Editores."); const up = await uploadAsset(p.assets, file); fileUrl = up.url; fileMime = fileType(file); }
-      await p.db!.collection(`clients/${client.id}/references`).add(clean({ ...form, title: form.title.trim(), url: form.url || undefined, fileUrl, fileMime, createdAt: now() }));
-      await audit(p.db, p.userId, "reference.create", "Reference", `Referência "${form.title}" adicionada`, { clientId: client.id });
-      setForm(blank); setFile(null);
-      toast.ok("Referência salva.");
+      let up: { id: string; url: string } | undefined, fileMime: string | undefined;
+      if (file) { if (!p.assets) throw new Error("Envio de arquivos só para Editores."); up = await uploadAsset(p.assets, file); fileMime = fileType(file); }
+      const fields = { ...form, title: form.title.trim(), url: form.url || null, content: form.content || null, theme: form.theme || null, format: form.format || null, style: form.style || null, notes: form.notes || null };
+      if (editing) {
+        const fileChange = up ? { fileUrl: up.url, fileMime, fileAssetId: up.id, fileName: file!.name } : dropFile ? { fileUrl: null, fileMime: null, fileAssetId: null, fileName: null } : {};
+        await p.db!.doc(`clients/${client.id}/references/${editing.id}`).update({ ...fields, ...fileChange, updatedAt: now() });
+        // O arquivo antigo sai do armazenamento quando foi removido ou trocado
+        if ((up || dropFile) && editing.fileAssetId && p.assets) await p.assets.delete(editing.fileAssetId).catch(() => {});
+        await audit(p.db, p.userId, "reference.update", "Reference", `Referência "${fields.title}" editada${up ? " (arquivo trocado)" : dropFile ? " (arquivo removido)" : ""}`, { entityId: editing.id, clientId: client.id });
+        toast.ok("Referência atualizada.");
+        cancelEdit();
+      } else {
+        await p.db!.collection(`clients/${client.id}/references`).add(clean({ ...form, title: form.title.trim(), url: form.url || undefined, fileUrl: up?.url, fileMime, fileAssetId: up?.id, fileName: file?.name, createdAt: now() }));
+        await audit(p.db, p.userId, "reference.create", "Reference", `Referência "${form.title}" adicionada`, { clientId: client.id });
+        setForm(blank); setFile(null);
+        toast.ok("Referência salva.");
+      }
     } catch (err) { toast.err(assetErrorMessage(err) ?? (err instanceof Error && err.message ? err.message : dbErrorMessage(err))); } finally { setBusy(false); }
+  }
+  async function remove(r: Reference) {
+    try {
+      await p.db!.doc(`clients/${client.id}/references/${r.id}`).delete();
+      if (r.fileAssetId && p.assets) await p.assets.delete(r.fileAssetId).catch(() => {});
+      await audit(p.db, p.userId, "reference.delete", "Reference", `Referência "${r.title}" excluída`, { entityId: r.id, clientId: client.id });
+      if (editing?.id === r.id) cancelEdit();
+      toast.ok("Referência excluída.");
+    } catch (err) { toast.err(dbErrorMessage(err)); }
   }
   const shown = filter ? refs.filter((r) => r.type === filter) : refs;
   return (
@@ -917,7 +965,8 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
         <Notice tone="warn">Algumas referências visuais são só links (ex.: Behance, Instagram). O Claude não consegue abrir sites — ele lê só o título e as observações. Para ele <strong>ver</strong> o design, anexe um print/imagem da referência (tipo “Design” ou “Imagem”).</Notice>
       )}
       {p.canWrite && (
-        <Card title="Nova referência" sub="O Claude consulta as referências ao sugerir conteúdos e designs. Referências de design com imagem anexada são vistas pelo Claude ao criar as artes.">
+        <div ref={formRef}>
+        <Card className={cx(editing && "card-editing")} title={editing ? `Editando: ${editing.title}` : "Nova referência"} sub={editing ? "Altere os campos, troque ou remova o arquivo e salve." : "O Claude consulta as referências ao sugerir conteúdos e designs. Referências de design com imagem anexada são vistas pelo Claude ao criar as artes."}>
           <form onSubmit={save} className="stack-sm">
             <div className="grid-3">
               <Field label="Tipo" id="rf-type"><select id="rf-type" className="input" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as Reference["type"] })}>{Object.entries(REF_TYPES).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
@@ -929,12 +978,29 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
             </div>
             {(form.type === "COPY" || form.type === "CAMPAIGN") && <Field label="Texto da referência" id="rf-content"><textarea id="rf-content" className="input" rows={3} value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} /></Field>}
             <Field label="Observações" id="rf-notes"><input id="rf-notes" className="input" placeholder="O que aproveitar desta referência" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+            {editing?.fileUrl && !file && (
+              <div className={cx("ref-attach", dropFile && "ref-attach-off")}>
+                {editing.fileMime?.startsWith("image/") ? <img src={editing.fileUrl} alt="" className="ref-attach-img" /> : <span className="ref-attach-icon" aria-hidden="true">📎</span>}
+                <span className="small grow-min">{dropFile ? <><strong>Arquivo será removido</strong> ao salvar.</> : <>Arquivo anexado{editing.fileName ? `: ${editing.fileName}` : ""}</>}</span>
+                {dropFile ? <Button small variant="ghost" type="button" onClick={() => setDropFile(false)}>Manter arquivo</Button>
+                  : <Button small variant="danger" type="button" onClick={() => setDropFile(true)}>Excluir arquivo</Button>}
+              </div>
+            )}
             <div className="row wrap">
-              {p.assets && <label className="btn btn-secondary">{file ? file.name : "Anexar imagem/vídeo/PDF"}<input type="file" hidden accept="image/*,video/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>}
-              <Button variant="primary" type="submit" busy={busy}>Salvar referência</Button>
+              {p.assets && (
+                <label className="btn btn-secondary">
+                  {file ? `Novo arquivo: ${file.name}` : editing?.fileUrl ? "Trocar arquivo" : "Anexar imagem/vídeo/PDF"}
+                  <input type="file" hidden accept="image/*,video/*,application/pdf" onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+                </label>
+              )}
+              {file && <Button small variant="ghost" type="button" onClick={() => setFile(null)}>Desfazer arquivo novo</Button>}
+              <span className="grow" />
+              {editing && <Button variant="ghost" type="button" onClick={cancelEdit}>Cancelar edição</Button>}
+              <Button variant="primary" type="submit" busy={busy}>{editing ? "Salvar alterações" : "Salvar referência"}</Button>
             </div>
           </form>
         </Card>
+        </div>
       )}
       <div className="row wrap">
         <button className={"pill" + (!filter ? " pill-on" : "")} onClick={() => setFilter("")}>Todas</button>
@@ -943,7 +1009,7 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
       {shown.length === 0 ? <Empty title="Nenhuma referência">Guarde posts, campanhas, designs e textos de inspiração.</Empty> : (
         <div className="grid-2">
           {shown.map((r) => (
-            <div key={r.id} className="card card-pad stack-sm">
+            <div key={r.id} className={cx("card card-pad stack-sm", editing?.id === r.id && "card-editing")}>
               <div className="row between"><strong>{r.title}</strong><Badge tone="accent">{REF_TYPES[r.type]}</Badge></div>
               {r.fileUrl && r.fileMime?.startsWith("image/") && <img src={r.fileUrl} alt={r.title} className="ref-img" />}
               <p className="small muted">{[r.theme && `Tema: ${r.theme}`, r.format && `Formato: ${r.format}`, r.style && `Estilo: ${r.style}`].filter(Boolean).join(" · ")}</p>
@@ -953,7 +1019,8 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
                 {r.url && /^https:\/\//.test(r.url) && <a href={r.url} target="_blank" rel="noreferrer noopener">Abrir link</a>}
                 {r.fileUrl && <a href={r.fileUrl} target="_blank" rel="noreferrer">Abrir arquivo</a>}
                 <span className="grow" />
-                {p.canWrite && <ConfirmButton small variant="ghost" label="Excluir" question="Excluir?" confirmLabel="Excluir" onConfirm={async () => { await p.db!.doc(`clients/${client.id}/references/${r.id}`).delete(); }} />}
+                {p.canWrite && <Button small variant="ghost" onClick={() => startEdit(r)}>Editar</Button>}
+                {p.canWrite && <ConfirmButton small variant="ghost" label="Excluir" question="Excluir esta referência?" confirmLabel="Excluir" onConfirm={() => remove(r)} />}
               </div>
             </div>
           ))}
