@@ -1,4 +1,5 @@
 import { JobsMenu } from "./ui/jobs";
+import { ICONS } from "./lib/icons";
 import { initPlatform, type Platform } from "./lib/platform";
 import { useCollection, type Live } from "./lib/data";
 import type { Client, Content, Plan, Skill } from "./lib/model";
@@ -45,17 +46,46 @@ function useHash() {
 }
 
 const NAV = [
-  { hash: "", label: "Painel", match: (h: string) => h === "" },
-  { hash: "clientes", label: "Clientes", match: (h: string) => h === "clientes" || h.startsWith("cliente-") },
-  { hash: "planejamento", label: "Planejamento", match: (h: string) => h === "planejamento" || h.startsWith("plano-") },
-  { hash: "producao", label: "Produção", match: (h: string) => h === "producao" },
-  { hash: "skills", label: "Skills", match: (h: string) => h === "skills" || h.startsWith("skill-") },
-  { hash: "ajustes", label: "Equipe e registros", match: (h: string) => h === "ajustes" },
+  { hash: "", label: "Painel", icon: "chart-column", match: (h: string) => h === "" },
+  { hash: "clientes", label: "Clientes", icon: "users", match: (h: string) => h === "clientes" || h.startsWith("cliente-") },
+  { hash: "planejamento", label: "Planejamento", icon: "calendar", match: (h: string) => h === "planejamento" || h.startsWith("plano-") },
+  { hash: "producao", label: "Produção", icon: "list-checks", match: (h: string) => h === "producao" || h.startsWith("producao-") },
+  { hash: "skills", label: "Skills", icon: "sparkles", match: (h: string) => h === "skills" || h.startsWith("skill-") },
+  { hash: "ajustes", label: "Equipe e registros", icon: "settings", match: (h: string) => h === "ajustes" },
 ];
+
+/** Carrega os arquivos da Azo Sans guardados em Ajustes (sem eles, os títulos usam Poppins). */
+export async function applyTitleFont(db: NonNullable<Platform["db"]>) {
+  try {
+    const d = (await db.doc("settings/appearance").get()).data() as { titleFonts?: { url: string; weight: number; style: string }[] } | undefined;
+    await Promise.all((d?.titleFonts ?? []).map(async (f) => {
+      try { const face = new FontFace("Azo Sans", `url(${f.url})`, { weight: String(f.weight), style: f.style || "normal" }); document.fonts.add(await face.load()); } catch { /* arquivo inválido */ }
+    }));
+  } catch { /* sem configuração */ }
+}
+
+/** Símbolo da Mibia (foguete-pin com as faixas amarelas), redesenhado em vetor. */
+export function MibiaMark({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 100 110" aria-hidden="true">
+      <path d="M20 80 V46 A30 30 0 0 1 80 46 V80 H62 L50 93 L38 80 Z" fill="none" stroke="currentColor" strokeWidth="10" strokeLinejoin="miter" />
+      <circle cx="50" cy="47" r="12" fill="currentColor" />
+      <g fill="#fad700">
+        <polygon points="24,89 37,89 40,94 21,94" /><polygon points="63,89 76,89 79,94 60,94" />
+        <polygon points="17,99 42,99 46,105 13,105" /><polygon points="58,99 83,99 87,105 54,105" />
+      </g>
+    </svg>
+  );
+}
+function NavIcon({ name }: { name: string }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONS[name]?.svg ?? "" }} />;
+}
 
 export function App() {
   const [p, setP] = useState<Platform | null>(null);
   useEffect(() => { void initPlatform().then(setP); }, []);
+  // Fonte dos títulos da marca (Azo Sans), enviada em Ajustes: registrada para todo o app
+  useEffect(() => { if (p?.db) void applyTitleFont(p.db); }, [p?.db]);
   const [hash, go] = useHash();
   const db = p?.db ?? null;
   const clients = useCollection<Client>(db, "clients", undefined, ["name", "asc"]);
@@ -96,23 +126,31 @@ export function App() {
   return (
     <Ctx.Provider value={state}>
       <div className="shell">
-        <header className="topbar">
-          <a className="brand" href="#" onClick={(e) => { e.preventDefault(); go(""); }}>
-            <span className="brand-mark" aria-hidden="true">M</span>
-            <span><strong>Mibia</strong> <span className="muted">Marketing</span></span>
+        <aside className="sidebar">
+          <a className="brand" href="#" onClick={(e) => { e.preventDefault(); go(""); }} aria-label="Social Mibia — Painel">
+            <MibiaMark className="brand-mark" />
+            <span className="brand-name"><b>social <span>mibia</span></b><small>marketing com IA</small></span>
           </a>
           <nav className="nav" aria-label="Principal">
+            <span className="nav-label">Operação</span>
             {NAV.map((n) => (
-              <a key={n.label} href={"#" + n.hash} className={cx("nav-link", n.match(hash) && "nav-on")} onClick={(e) => { e.preventDefault(); go(n.hash); }}>{n.label}</a>
+              <a key={n.label} href={"#" + n.hash} className={cx("nav-link", n.match(hash) && "nav-on")} aria-current={n.match(hash) ? "page" : undefined} onClick={(e) => { e.preventDefault(); go(n.hash); }}><NavIcon name={n.icon} />{n.label}</a>
             ))}
           </nav>
-          <JobsMenu go={go} />
-          {!p.sample && <span className="badge badge-warn" title="O Claude não está disponível nesta visualização">IA indisponível</span>}
-        </header>
-        <main className="main">
-          {!p.canWrite && p.db && <Notice tone="info">Você tem acesso só de leitura. Peça ao responsável para compartilhar como Colaborador para editar.</Notice>}
-          {page}
-        </main>
+          <div className="side-foot">
+            <span className={cx("ai-dot", !p.sample && "ai-off")}>{p.sample ? "Claude conectado" : "IA indisponível nesta visualização"}</span>
+            <span>Mibia Digital · {new Date().getFullYear()}</span>
+          </div>
+        </aside>
+        <div className="workspace">
+          <div className="utilbar">
+            <JobsMenu go={go} />
+          </div>
+          <main className="main">
+            {!p.canWrite && p.db && <Notice tone="info">Você tem acesso só de leitura. Peça ao responsável para compartilhar como Colaborador para editar.</Notice>}
+            {page}
+          </main>
+        </div>
       </div>
       <Toaster />
     </Ctx.Provider>

@@ -329,9 +329,16 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
           {job?.status === "error" && <Notice tone="bad">A última geração falhou: {job.message}</Notice>}
           {review && review.summary && <Notice>Revisão do diretor de arte{review.score ? ` (nota da 1ª versão: ${review.score}/10)` : ""}: {review.summary}</Notice>}
           {!c.copy && <Notice>Este post ainda não tem texto. Gere ou escreva o conteúdo antes do design.</Notice>}
-          {picker && k && (picker === "icon"
-            ? <IconPicker onPick={addIcon} onClose={() => setPicker(null)} />
-            : <PhotoPicker client={k.client} files={k.files} mode={picker} onPlace={placePhoto} onAdapt={picker === "slide" ? adaptWithPhoto : undefined} onClose={() => setPicker(null)} onUploaded={(f) => setK({ ...k, files: [f, ...k.files] })} />)}
+          {picker && k && (
+            // Camada por cima do estúdio (fica visível onde quer que a pessoa esteja rolando)
+            <div className="picker-layer" role="dialog" aria-modal="true" aria-label="Escolher" onMouseDown={(e) => e.target === e.currentTarget && setPicker(null)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setPicker(null); } }}>
+              <div className="picker-box">
+                {picker === "icon"
+                  ? <IconPicker onPick={addIcon} onClose={() => setPicker(null)} />
+                  : <PhotoPicker client={k.client} files={k.files} mode={picker} onPlace={placePhoto} onAdapt={picker === "slide" ? adaptWithPhoto : undefined} onClose={() => setPicker(null)} onUploaded={(f) => setK({ ...k, files: [f, ...k.files] })} />}
+              </div>
+            </div>
+          )}
           {designs.length === 0 ? (
             <div className="stack-sm">
               <p className="small muted">Nenhuma peça ainda.{!p.sample ? " O Claude não está disponível nesta visualização." : ""}</p>

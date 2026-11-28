@@ -5,6 +5,9 @@ import { Card, ConfirmButton, Loading, toast } from "../ui/kit";
 import { fmtDateTime } from "../ui/kit";
 import { dbErrorMessage } from "../lib/platform";
 import { StorageMeter } from "./clients";
+import { applyTitleFont } from "../app";
+import { readFontMeta } from "../lib/fonts";
+import { assetErrorMessage, uploadAsset } from "../lib/files";
 
 export function SettingsPage() {
   const { p, name } = useApp();
@@ -19,6 +22,7 @@ export function SettingsPage() {
   }
   return (
     <div className="stack">
+      <TitleFontCard />
       <div className="page-head"><div><h1>Equipe e registros</h1><p className="muted">Quem pode fazer o quê, e tudo o que foi feito na plataforma.</p></div></div>
       <div className="grid-2">
         <Card title="Níveis de acesso" sub="Definidos no botão Compartilhar desta página, no claude.ai">
@@ -51,5 +55,49 @@ export function SettingsPage() {
         )}
       </Card>
     </div>
+  );
+}
+
+/** Fonte dos títulos da plataforma (Azo Sans, da identidade da Mibia). A fonte é licenciada: só a equipe envia o arquivo. */
+function TitleFontCard() {
+  const { p } = useApp();
+  const [fonts, setFonts] = React.useState<{ url: string; assetId: string; weight: number; style: string; name: string }[] | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => { void p.db?.doc("settings/appearance").get().then((d) => setFonts(((d.data() as { titleFonts?: never[] } | undefined)?.titleFonts) ?? [])).catch(() => setFonts([])); }, [p.db]);
+  async function upload(list: FileList | null) {
+    if (!list?.length || !p.assets || !p.db) return;
+    setBusy(true);
+    try {
+      const added = [];
+      for (const f of Array.from(list)) {
+        const meta = await readFontMeta(f, f.name);
+        const up = await uploadAsset(p.assets, f);
+        added.push({ url: up.url, assetId: up.id, weight: meta.weight, style: meta.style, name: f.name });
+      }
+      const next = [...(fonts ?? []), ...added];
+      await p.db.doc("settings/appearance").set({ titleFonts: next });
+      setFonts(next);
+      await applyTitleFont(p.db);
+      toast.ok("Fonte dos títulos aplicada.");
+    } catch (e) { toast.err(assetErrorMessage(e, "a fonte") ?? dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  async function clear() {
+    if (!p.db) return;
+    await p.db.doc("settings/appearance").set({ titleFonts: [] });
+    setFonts([]); toast.ok("Os títulos voltam para Poppins depois de recarregar a página.");
+  }
+  return (
+    <Card title="Fonte dos títulos" sub="A identidade da Mibia usa Azo Sans nos títulos. Ela é licenciada: envie os arquivos (.otf, .ttf ou .woff) — sem eles, os títulos usam Poppins.">
+      <div className="stack-sm">
+        <h2 style={{ fontSize: "1.4rem" }}>Social Mibia — títulos assim</h2>
+        <p className="small muted">{fonts?.length ? `Azo Sans ativa: ${fonts.map((f) => `${f.name} (${f.weight}${f.style === "italic" ? " itálico" : ""})`).join(", ")}` : "Usando Poppins nos títulos."}</p>
+        {p.canWrite && p.assets && (
+          <div className="row wrap">
+            <label className={"btn btn-secondary btn-sm" + (busy ? " is-busy" : "")}>{busy ? "Enviando…" : "Enviar arquivos da Azo Sans"}<input type="file" accept=".otf,.ttf,.woff,.woff2" multiple hidden onChange={(e) => { void upload(e.target.files); e.target.value = ""; }} /></label>
+            {fonts?.length ? <ConfirmButton small variant="ghost" label="Voltar para Poppins" question="Remover a Azo Sans dos títulos?" confirmLabel="Remover" onConfirm={clear} /> : null}
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
