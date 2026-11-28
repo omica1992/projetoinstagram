@@ -8,6 +8,7 @@ import { weightLabel } from "../lib/fonts";
 import type { ClientFile, Content } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { makeZip } from "../lib/zip";
+import { checkDesign, tonesFor, type QualityIssue, type Tone } from "../lib/design-quality";
 import { Button, Card, ConfirmButton, cx, Field, Loading, Modal, Notice, toast } from "../ui/kit";
 
 const { useState, useEffect, useRef } = React;
@@ -28,6 +29,10 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const [instruction, setInstruction] = useState("");
   const [fontsReady, setFontsReady] = useState(0);
   const [fonts, setFonts] = useState<FontCatalog>([]);
+  const [step, setStep] = useState("");
+  const [review, setReview] = useState<{ score: number; summary: string } | null>(null);
+  const [tones, setTones] = useState<Map<string, Tone>>(new Map());
+  const [issues, setIssues] = useState<QualityIssue[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ id: string; dx: number; dy: number } | null>(null);
   const ro = !p.canWrite;
@@ -36,6 +41,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     knowledgeFor(c.clientId).then(async (kn) => {
       setK(kn);
       setFonts(await loadBrandFonts(kn.client.brand ?? {}, kn.files.filter((f) => f.kind === "FONT")));
+      setTones(await tonesFor(designFiles(kn.files)));
       setFontsReady((n) => n + 1);
     }).catch((e) => toast.err(dbErrorMessage(e)));
   }, [c.clientId]);
@@ -46,6 +52,18 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const dirty = JSON.stringify(designs) !== saved;
 
   useEffect(() => { if (canvas.current && d) void drawDesign(canvas.current, d, files, sel); }, [d, sel, fontsReady, files.length]);
+  // Checagem de qualidade ao vivo (contraste, texto cabendo, margens, hierarquia)
+  useEffect(() => {
+    if (!d || !k) return setIssues([]);
+    const t = setTimeout(() => setIssues(checkDesign(d, { files, tones, brand: k.client.brand ?? {}, fonts }).issues), 250);
+    return () => clearTimeout(t);
+  }, [d, tones, fonts, fontsReady]);
+  function autoFix(all: boolean) {
+    if (!k) return;
+    const opts = { files, tones, brand: k.client.brand ?? {}, fonts, fix: true };
+    setDesigns(designs.map((x, i) => (all || i === idx ? checkDesign(x, opts).design : x)));
+    toast.ok("Correções aplicadas. Confira e salve.");
+  }
 
   function setD(next: Design) { setDesigns(designs.map((x, i) => (i === idx ? next : x))); }
   function setLayer(patch: Partial<DesignLayer>) { if (d && layer) setD({ ...d, layers: d.layers.map((l) => (l.id === layer.id ? { ...l, ...patch } : l)) }); }
@@ -53,9 +71,9 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     if (!d || !k) return;
     const b = k.client.brand ?? {};
     const id = "l" + Date.now().toString(36);
-    const base = { id, type, name: type === "text" ? "Texto" : type === "rect" ? "Forma" : "Imagem", x: 80, y: 80, w: d.width - 160, h: 200 };
+    const base = { id, type, name: type === "text" ? "Texto" : type === "rect" ? "Forma" : type === "ellipse" ? "Círculo" : "Imagem", x: 80, y: 80, w: d.width - 160, h: 200 };
     const l: DesignLayer = type === "text" ? { ...base, text: "Novo texto", fontFamily: fonts[0]?.family || b.primaryFont || "Inter", fontSize: 64, fontWeight: nearestWeight(fonts[0]?.weights, 700), fontStyle: "normal", color: "#111111", align: "left", lineHeight: 1.15 }
-      : type === "rect" ? { ...base, fill: b.colors?.[0]?.hex ?? "#0D6E5B", radius: 0, opacity: 1 }
+      : type === "rect" || type === "ellipse" ? { ...base, ...(type === "ellipse" ? { w: 300, h: 300 } : {}), fill: b.colors?.[0]?.hex ?? "#0D6E5B", radius: 0, opacity: 1 }
       : { ...base, h: d.width - 160, fileId: files[0]?.id, fit: "cover" };
     if (type === "image" && !l.fileId) return toast.err("Este cliente não tem imagens no banco.");
     setD({ ...d, layers: [...d.layers, l] });
@@ -110,13 +128,13 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     if (!c.copy) return toast.err("Gere ou escreva o texto do post antes do design.");
     setBusy("gen");
     try {
-      const next = await generateDesign(p.sample!, skills.data, k, c, c.copy, fonts, instruction.trim());
-      setDesigns(next); setIdx(0); setSel(null);
+      const { designs: next, review } = await generateDesign(p.sample!, skills.data, k, c, c.copy, fonts, instruction.trim(), setStep);
+      setDesigns(next); setIdx(0); setSel(null); setReview(review ?? null);
       const st = await persist(next, designs.length ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI");
       toast.ok(isApprovedState(c.status) && st === "VALIDATION" ? "Design gerado — o conteúdo voltou para Validação." : "Design gerado. Ajuste o que quiser e salve.");
       setInstruction("");
     } catch (e) { toast.err((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e)); }
-    finally { setBusy(null); }
+    finally { setBusy(null); setStep(""); }
   }
   async function save() {
     setBusy("save");
@@ -174,6 +192,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
               {!ro && designs.some((d) => d.layers.some((l) => l.type === "text" && !fonts.some((f) => f.family === l.fontFamily))) && <> · <button className="link" onClick={applyBrandFonts}>aplicar as fontes da marca nos textos</button></>}
             </p>
           ) : <Notice tone="warn">Este cliente não tem fontes na identidade visual. Cadastre a fonte principal (e os arquivos com os pesos) em Clientes › Identidade visual para o design usá-las.</Notice>}
+          {busy === "gen" && step && <p className="small" aria-live="polite">⏳ {step}</p>}
+          {review && review.summary && <Notice>Revisão do diretor de arte{review.score ? ` (nota da 1ª versão: ${review.score}/10)` : ""}: {review.summary}</Notice>}
           {!c.copy && <Notice>Este post ainda não tem texto. Gere ou escreva o conteúdo antes do design.</Notice>}
           {designs.length === 0 ? (
             <div className="stack-sm">
@@ -196,10 +216,18 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                 </div>
               </div>
               <div className="side stack">
-                <Card title="Camadas" actions={!ro && <span className="row"><Button small onClick={() => addLayer("text")}>+ Texto</Button><Button small onClick={() => addLayer("rect")}>+ Forma</Button><Button small onClick={() => addLayer("image")}>+ Imagem</Button></span>}>
+                <Card title="Checagem de qualidade" actions={!ro && issues.some((i) => i.fixable) && <Button small variant="primary" onClick={() => autoFix(designs.length === 1)}>Corrigir{designs.length > 1 ? " esta peça" : ""}</Button>}>
+                  {issues.length === 0 ? <p className="small text-good">✓ Contraste, margens e textos ok.</p> : (
+                    <ul className="plain-list small quality-list">
+                      {issues.map((q, n) => <li key={n}><button className={cx("link", q.severity === "erro" ? "text-bad" : "text-warn")} onClick={() => q.layerId && setSel(q.layerId)}>{q.severity === "erro" ? "●" : "○"} {q.message}</button></li>)}
+                    </ul>
+                  )}
+                  {!ro && designs.length > 1 && issues.length > 0 && <button className="link small" onClick={() => autoFix(true)}>Corrigir todas as peças</button>}
+                </Card>
+                <Card title="Camadas" actions={!ro && <span className="row"><Button small onClick={() => addLayer("text")}>+ Texto</Button><Button small onClick={() => addLayer("rect")}>+ Forma</Button><Button small onClick={() => addLayer("ellipse")}>+ Círculo</Button><Button small onClick={() => addLayer("image")}>+ Imagem</Button></span>}>
                   <ul className="plain-list small layer-list">
                     {[...(d?.layers ?? [])].reverse().map((l) => (
-                      <li key={l.id}><button className={cx("link", l.id === sel && "strong")} onClick={() => setSel(l.id)}>{l.type === "text" ? "T" : l.type === "rect" ? "▭" : "▣"} {l.name}{l.type === "text" && l.text ? ` — ${l.text.slice(0, 24)}` : ""}</button></li>
+                      <li key={l.id}><button className={cx("link", l.id === sel && "strong")} onClick={() => setSel(l.id)}>{l.type === "text" ? "T" : l.type === "rect" ? "▭" : l.type === "ellipse" ? "◯" : "▣"} {l.name}{l.type === "text" && l.text ? ` — ${l.text.slice(0, 24)}` : ""}</button></li>
                     ))}
                   </ul>
                   {!ro && d && (
@@ -232,12 +260,46 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                           {colorInput("Cor do texto", "color")}
                         </>
                       )}
-                      {layer.type === "rect" && <>{colorInput("Cor", "fill")}{num("Arredondamento", "radius", 0, 600)}</>}
+                      {(layer.type === "rect" || layer.type === "ellipse") && (
+                        <>
+                          {!layer.gradient && colorInput("Cor", "fill")}
+                          {layer.type === "rect" && num("Arredondamento", "radius", 0, 600)}
+                          <label className="check small"><input type="checkbox" disabled={ro} checked={Boolean(layer.gradient)} onChange={(e) => setLayer({ gradient: e.target.checked ? { from: layer.fill ?? "#000000", to: "#000000", angle: 180, fromOpacity: 0, toOpacity: 0.8 } : null })} /> Degradê</label>
+                          {layer.gradient && (
+                            <div className="stack-sm effect-box">
+                              <div className="grid-2">
+                                <Field label="De" id="gr-from"><input id="gr-from" type="color" disabled={ro} value={layer.gradient.from} onChange={(e) => setLayer({ gradient: { ...layer.gradient!, from: e.target.value.toUpperCase() } })} /></Field>
+                                <Field label="Para" id="gr-to"><input id="gr-to" type="color" disabled={ro} value={layer.gradient.to} onChange={(e) => setLayer({ gradient: { ...layer.gradient!, to: e.target.value.toUpperCase() } })} /></Field>
+                                <Field label="Opacidade início" id="gr-fo"><input id="gr-fo" type="range" min={0} max={1} step={0.05} disabled={ro} value={layer.gradient.fromOpacity ?? 1} onChange={(e) => setLayer({ gradient: { ...layer.gradient!, fromOpacity: Number(e.target.value) } })} /></Field>
+                                <Field label="Opacidade fim" id="gr-to-op"><input id="gr-to-op" type="range" min={0} max={1} step={0.05} disabled={ro} value={layer.gradient.toOpacity ?? 1} onChange={(e) => setLayer({ gradient: { ...layer.gradient!, toOpacity: Number(e.target.value) } })} /></Field>
+                              </div>
+                              <Field label="Direção (graus)" id="gr-angle"><input id="gr-angle" type="number" className="input" min={0} max={360} disabled={ro} value={layer.gradient.angle} onChange={(e) => setLayer({ gradient: { ...layer.gradient!, angle: Number(e.target.value) } })} /></Field>
+                            </div>
+                          )}
+                          <label className="check small"><input type="checkbox" disabled={ro} checked={Boolean(layer.stroke)} onChange={(e) => setLayer({ stroke: e.target.checked ? { color: colors[0]?.hex ?? "#000000", width: 4 } : null })} /> Contorno</label>
+                          {layer.stroke && (
+                            <div className="grid-2 effect-box">
+                              <Field label="Cor do contorno" id="st-c"><input id="st-c" type="color" disabled={ro} value={layer.stroke.color} onChange={(e) => setLayer({ stroke: { ...layer.stroke!, color: e.target.value.toUpperCase() } })} /></Field>
+                              <Field label="Espessura" id="st-w"><input id="st-w" type="number" className="input" min={1} max={40} disabled={ro} value={layer.stroke.width} onChange={(e) => setLayer({ stroke: { ...layer.stroke!, width: Number(e.target.value) } })} /></Field>
+                            </div>
+                          )}
+                        </>
+                      )}
                       {layer.type === "image" && (
                         <>
                           <Field label="Imagem" id="ly-file"><select id="ly-file" className="input" disabled={ro} value={layer.fileId} onChange={(e) => setLayer({ fileId: e.target.value })}>{files.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}</select></Field>
                           <Field label="Encaixe" id="ly-fit"><select id="ly-fit" className="input" disabled={ro} value={layer.fit} onChange={(e) => setLayer({ fit: e.target.value as "cover" | "contain" })}><option value="cover">Preencher (corta)</option><option value="contain">Caber inteira</option></select></Field>
                         </>
+                      )}
+                      {layer.type === "image" && num("Arredondamento", "radius", 0, 600)}
+                      <label className="check small"><input type="checkbox" disabled={ro} checked={Boolean(layer.shadow)} onChange={(e) => setLayer({ shadow: e.target.checked ? { color: "#000000", blur: 30, x: 0, y: 12, opacity: 0.35 } : null })} /> Sombra</label>
+                      {layer.shadow && (
+                        <div className="grid-2 effect-box">
+                          <Field label="Desfoque" id="sh-b"><input id="sh-b" type="number" className="input" min={0} max={120} disabled={ro} value={layer.shadow.blur} onChange={(e) => setLayer({ shadow: { ...layer.shadow!, blur: Number(e.target.value) } })} /></Field>
+                          <Field label="Deslocamento" id="sh-y"><input id="sh-y" type="number" className="input" min={-80} max={80} disabled={ro} value={layer.shadow.y} onChange={(e) => setLayer({ shadow: { ...layer.shadow!, y: Number(e.target.value) } })} /></Field>
+                          <Field label="Intensidade" id="sh-o"><input id="sh-o" type="range" min={0} max={1} step={0.05} disabled={ro} value={layer.shadow.opacity} onChange={(e) => setLayer({ shadow: { ...layer.shadow!, opacity: Number(e.target.value) } })} /></Field>
+                          <Field label="Cor" id="sh-c"><input id="sh-c" type="color" disabled={ro} value={layer.shadow.color} onChange={(e) => setLayer({ shadow: { ...layer.shadow!, color: e.target.value.toUpperCase() } })} /></Field>
+                        </div>
                       )}
                       <div className="grid-2">{num("X", "x")}{num("Y", "y")}{num("Largura", "w", 10)}{num("Altura", "h", 10)}</div>
                       <Field label="Opacidade" id="ly-op"><input id="ly-op" type="range" min={0} max={1} step={0.05} disabled={ro} value={layer.opacity ?? 1} onChange={(e) => setLayer({ opacity: Number(e.target.value) })} /></Field>

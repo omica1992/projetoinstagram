@@ -1,6 +1,7 @@
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
-import { fontCatalogText, sanitizeDesign, SIZES, type Design, type FontCatalog } from "./design";
+import { designToPng, fontCatalogText, loadImage, sanitizeDesign, SIZES, type Design, type FontCatalog } from "./design";
+import { checkDesign, toneLabel, tonesFor } from "./design-quality";
 import type { Client, ClientFile, Content, ContentBody, Copy, Format, Funnel, PlanEvent, Preference, Reference, Skill, SkillVersion, Strategy } from "./model";
 
 /**
@@ -369,40 +370,119 @@ export function designFiles(files: ClientFile[]) {
   return files.filter((f) => ["IMAGE", "LOGO", "GRAPHIC_ELEMENT", "TEXTURE", "ICON", "FRAME"].includes(f.kind) && f.mimeType?.startsWith("image/"));
 }
 
-/** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, a partir da copy e da identidade visual. */
-export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, instruction = ""): Promise<Design[]> {
+/** Imagem pequena (JPEG/PNG) para o Claude ver — referências, logos e a própria arte renderizada. */
+async function smallImage(url: string, maxSide = 768): Promise<Blob | null> {
+  try {
+    const img = await loadImage(url);
+    const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#808080"; ctx.fillRect(0, 0, c.width, c.height); // logo transparente aparece sobre cinza médio
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise((res) => c.toBlob((b) => res(b), "image/jpeg", 0.85));
+  } catch { return null; }
+}
+
+const ART_DIRECTION = `## Padrão de qualidade (agência premium — inegociável)
+- CONTRASTE: todo texto e todo logo precisam se destacar do que está imediatamente atrás. Nunca logo/texto escuro sobre fundo escuro nem claro sobre claro. Sobre foto, aplique um degradê ou uma faixa por trás do texto para garantir leitura. Use a versão do logo indicada para o fundo (veja o tom de cada arquivo).
+- HIERARQUIA VISUAL: um único ponto focal por peça; ordem de leitura clara (título → apoio → CTA → assinatura). Tamanhos com contraste nítido entre os níveis (título ≥ 2× o texto).
+- HIERARQUIA TIPOGRÁFICA: família principal em peso forte no título; pesos leves/regulares no texto; no máximo 2 famílias; caixa alta só em textos curtos (CTA, rótulos) com espaçamento levemente aberto.
+- PROFUNDIDADE E DETALHES: trabalhe em planos — fundo (cor/textura/foto), formas de apoio (blocos, círculos, faixas, molduras finas), conteúdo e acabamentos (sombras suaves, degradês sutis, contornos finos, pequenos grafismos da marca, numeração de slide "01/05", selo ou assinatura com o logo). Evite composição chapada com só um retângulo e um texto.
+- HARMONIA: paleta da marca com proporção ~60/30/10 (dominante, apoio, destaque); alinhamentos em grid de 12 colunas com margem de 80px; respiro generoso; elementos alinhados entre si; consistência de estilo entre todas as peças do carrossel.
+- IDENTIDADE E REFERÊNCIAS: siga o estilo gráfico, texturas, uso do logo e diretrizes da identidade; inspire-se nas referências visuais enviadas (composição, tratamento de foto, densidade), sem copiar.
+- FOTO: quando houver foto adequada no banco, use-a com protagonismo (cover), recorte intencional e tratamento (degradê/sobreposição) para integrar com a marca.`;
+
+const LAYER_SHAPE = `{"type": "rect"|"ellipse", "name": string, "x": number, "y": number, "w": number, "h": number, "fill": "#RRGGBB", "radius": number, "opacity": number, "gradient": {"from": "#RRGGBB", "to": "#RRGGBB", "angle": number, "fromOpacity": number, "toOpacity": number} | null, "stroke": {"color": "#RRGGBB", "width": number} | null, "shadow": {"color": "#RRGGBB", "blur": number, "x": number, "y": number, "opacity": number} | null} | ` +
+  `{"type": "image", "name": string, "fileId": string, "x": number, "y": number, "w": number, "h": number, "fit": "cover"|"contain", "radius": number, "opacity": number, "shadow": {...} | null} | ` +
+  `{"type": "text", "name": string, "text": string, "x": number, "y": number, "w": number, "h": number, "fontFamily": string, "fontSize": number, "fontWeight": number, "fontStyle": "normal"|"italic", "uppercase": boolean, "letterSpacing": number, "color": "#RRGGBB", "align": "left"|"center"|"right", "lineHeight": number, "shadow": {...} | null}`;
+
+/** Chama o Claude com imagens; se esta visualização recusar imagens, repete só com o texto. */
+async function jsonWithImages<T>(sample: SampleFn, prompt: string, tier: Tier, images: Blob[]): Promise<T> {
+  if (!images.length) return (await sample.json(prompt, { modelTier: tier })) as T;
+  try { return (await sample.json(prompt, { modelTier: tier, images })) as T; }
+  catch (e) {
+    if (!["images_unavailable", "image_rejected", "too_large", "invalid_request"].includes((e as { code?: string })?.code ?? "")) throw e;
+    return (await sample.json(prompt, { modelTier: tier })) as T;
+  }
+}
+
+export interface DesignResult { designs: Design[]; review?: { score: number; summary: string } }
+
+/** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, revisa vendo a arte renderizada e corrige. */
+export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, instruction = "", onStep?: (s: string) => void): Promise<DesignResult> {
   const size = SIZES[c.format];
   const pieces = c.format === "CAROUSEL" ? Math.max(1, Math.min(10, copy.slides?.length ?? 1)) : c.format === "STORIES" ? Math.max(1, Math.min(5, copy.stories?.length ?? 1)) : 1;
   const files = designFiles(knowledge.files);
-  const fileList = files.slice(0, 40).map((f) => `- ${f.id} · ${f.kind} · ${f.title}${f.width ? ` · ${f.width}×${f.height}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`).join("\n");
+  const brand = knowledge.client.brand ?? {};
+  onStep?.("Analisando logos, imagens e referências…");
+  const tones = await tonesFor(files);
+  const fileList = files.slice(0, 40).map((f) => {
+    const tone = toneLabel(tones.get(f.id) ?? { lum: 0.5, transparent: false, known: false });
+    return `- ${f.id} · ${f.kind} · ${f.title}${f.width ? ` · ${f.width}×${f.height}` : ""}${tone ? ` · ${tone}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`;
+  }).join("\n");
+
+  // O Claude vê as referências visuais e os logos (dentro do limite de imagens desta visualização)
+  const caps = await sample.limits().catch(() => null);
+  const maxImgs = Math.min(4, caps?.images?.maxCount ?? 0);
+  const visuals: { label: string; url: string }[] = [
+    ...knowledge.references.filter((r) => r.fileUrl && (r.fileMime ?? "").startsWith("image/") && ["IMAGE", "DESIGN"].includes(r.type)).slice(0, 2).map((r) => ({ label: `referência visual "${r.title}"${r.notes ? ` (${r.notes})` : ""}`, url: r.fileUrl! })),
+    ...files.filter((f) => f.kind === "LOGO").slice(0, 2).map((f) => ({ label: `logo ${f.id} "${f.title}" (mostrado sobre cinza)`, url: f.url })),
+  ].slice(0, maxImgs);
+  const blobs = (await Promise.all(visuals.map((v) => smallImage(v.url)))).map((b, i) => (b ? { b, label: visuals[i].label } : null)).filter(Boolean) as { b: Blob; label: string }[];
+
   const slugs = ["art-director", "graphic-designer"];
-  const r = await askJson<{ designs?: Partial<Design>[] }>(sample,
+  onStep?.("Diretor de arte criando as peças…");
+  const r = (await jsonWithImages(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { history: false })}\n\n## Tarefa\n` +
     `Crie o design desta peça (${c.format}, ${size.width}×${size.height}px) em CAMADAS editáveis. Gere exatamente ${pieces} peça(s)` +
-    (c.format === "CAROUSEL" ? " — uma por slide, na ordem, com identidade consistente entre elas." : c.format === "STORIES" ? " — uma por tela." : c.format === "REELS" ? " — a capa do reels." : ".") +
-    `\nRegras: use SOMENTE as cores da identidade (HEX) e SOMENTE as fontes listadas em "Tipografia da marca", com o nome exato da família; margem de segurança de 80px. ` +
+    (c.format === "CAROUSEL" ? " — uma por slide, na ordem, com identidade consistente entre elas (capa forte, miolo com ritmo, último slide com CTA)." : c.format === "STORIES" ? " — uma por tela." : c.format === "REELS" ? " — a capa do reels (título legível na área central, longe das bordas)." : ".") +
+    `\nUse SOMENTE as cores da identidade (HEX) e SOMENTE as fontes listadas em "Tipografia da marca", com o nome exato da família. ` +
     `\nTIPOGRAFIA (obrigatório): siga as orientações de uso da tipografia da identidade visual, se houver. Construa a hierarquia combinando família, peso e tamanho: ` +
     `título/chamada com a fonte principal em peso forte (Black/ExtraBold/Bold, 80–130px), apoio/subtítulo em peso médio (Medium/SemiBold, 44–60px), texto corrido e detalhes em peso leve ou regular (Light/Regular, 34–42px), CTA com destaque (Bold, caixa alta se combinar com a marca). ` +
     `Use os pesos disponíveis de cada família (fontWeight com os valores listados) e o itálico quando existir e fizer sentido; combine a fonte principal com a secundária quando houver, sem passar de 2 famílias por peça. ` +
     `Contraste de peso e tamanho entre os níveis, entrelinha justa nos títulos (1.0–1.1) e mais aberta no texto (1.3–1.4), alinhamento consistente; mantenha a mesma escala tipográfica em todas as peças. ` +
-    `\nTexto curto e legível; ` +
-    `o texto da arte vem da copy (não invente outro); NÃO coloque a legenda na arte; use imagens e o logo do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas e tipografia. ` +
-    `As camadas são desenhadas na ordem (a primeira fica no fundo). Coordenadas em px a partir do canto superior esquerdo.` +
-    (instruction ? `\nOrientação da equipe: ${instruction}` : "") +
+    `\nO texto da arte vem da copy (não invente outro) e deve ser curto; NÃO coloque a legenda na arte; use imagens e logos do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas, degradês e tipografia. ` +
+    `As camadas são desenhadas na ordem (a primeira fica no fundo). Coordenadas em px a partir do canto superior esquerdo; a caixa do texto (w,h) deve comportar o texto no tamanho escolhido.` +
+    `\n\n${ART_DIRECTION}` +
+    (instruction ? `\n\nOrientação da equipe: ${instruction}` : "") +
+    (blobs.length ? `\n\n## Imagens anexadas\n${blobs.map((x, i) => `Imagem ${i + 1}: ${x.label}`).join("\n")}` : "") +
     `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}` +
-    `\n\n## Arquivos visuais disponíveis\n${fileList || "(nenhum — use só formas e texto)"}` +
+    `\n\n## Arquivos visuais disponíveis (o tom indica sobre qual fundo cada um funciona)\n${fileList || "(nenhum — use só formas e texto)"}` +
     `\n\n## Copy aprovada para a arte\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
     (c.designs?.length ? `\n\n## Design atual (melhore a partir dele)\n${JSON.stringify(c.designs).slice(0, 20000)}` : "") +
-    `\n\nResponda só com JSON: {"designs": [{"name": string, "background": "#RRGGBB", "layers": [` +
-    `{"type": "rect", "name": string, "x": number, "y": number, "w": number, "h": number, "fill": "#RRGGBB", "radius": number, "opacity": number} | ` +
-    `{"type": "image", "name": string, "fileId": string, "x": number, "y": number, "w": number, "h": number, "fit": "cover"|"contain", "opacity": number} | ` +
-    `{"type": "text", "name": string, "text": string, "x": number, "y": number, "w": number, "h": number, "fontFamily": string, "fontSize": number, "fontWeight": number, "fontStyle": "normal"|"italic", "uppercase": boolean, "letterSpacing": number, "color": "#RRGGBB", "align": "left"|"center"|"right", "lineHeight": number}` +
-    `]}]}`,
-    tierFor(skills, slugs, "default"));
+    `\n\nResponda só com JSON: {"designs": [{"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}]}`,
+    tierFor(skills, slugs, "complex"), blobs.map((x) => x.b))) as { designs?: Partial<Design>[] };
   const raw = Array.isArray(r?.designs) ? r.designs : [];
   if (!raw.length) throw new Error("O Claude não devolveu nenhuma peça. Tente de novo.");
-  return raw.slice(0, pieces).map((d, i) => sanitizeDesign(d, c.format, knowledge.client.brand ?? {}, files, i, fonts));
+  const polish = (list: Partial<Design>[]) => list.slice(0, pieces).map((d, i) => checkDesign(sanitizeDesign(d, c.format, brand, files, i, fonts), { files, tones, brand, fonts, fix: true }).design);
+  let designs = polish(raw);
+
+  // Revisão com a arte renderizada: o diretor de arte vê o resultado e corrige
+  if (maxImgs > 0) {
+    onStep?.("Diretor de arte revisando a arte pronta…");
+    const shown = designs.slice(0, Math.min(maxImgs, 4));
+    const renders = (await Promise.all(shown.map((d) => designToPng(d, files, { type: "image/jpeg", maxSide: 640 }).catch(() => null)))).filter(Boolean) as Blob[];
+    if (renders.length) {
+      try {
+        const rv = (await sample.json(
+          `${GENERAL_RULES}\n\n${skillsText(skills, ["art-director"])}\n\nVocê é o DIRETOR DE ARTE fazendo a revisão final. As imagens anexadas são ${renders.length} peça(s) renderizada(s) deste design (na ordem), para o cliente ${knowledge.client.name}.` +
+          `\nAvalie com rigor: contraste (texto e logo legíveis sobre o que está atrás), hierarquia visual e tipográfica, harmonia de cores (só a paleta da marca), alinhamento e respiro, profundidade e acabamento, consistência entre peças, aderência à identidade e às referências, texto cortado ou fora da caixa.` +
+          `\nDevolva o design CORRIGIDO (mesmo número de peças, mesmos ids de arquivos, mesmas fontes da marca) — refaça o que for preciso para ficar em nível de agência premium.` +
+          `\n\n${ART_DIRECTION}\n\n## Identidade visual\n${clientContext(knowledge, { history: false, references: false }).split("## Identidade visual")[1]?.split("##")[0] ?? ""}` +
+          `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}\n\n## Arquivos visuais\n${fileList || "(nenhum)"}` +
+          `\n\n## Design atual (JSON)\n${JSON.stringify(designs).slice(0, 60000)}` +
+          `\n\nResponda só com JSON: {"score": number (0-10, antes da correção), "summary": string (o que corrigiu, curto), "designs": [{"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}]}`,
+          { modelTier: "complex", images: renders })) as { score?: number; summary?: string; designs?: Partial<Design>[] };
+        if (Array.isArray(rv?.designs) && rv.designs.length) designs = polish(rv.designs.length >= designs.length ? rv.designs : [...rv.designs, ...designs.slice(rv.designs.length)]);
+        return { designs, review: { score: Number(rv?.score) || 0, summary: String(rv?.summary ?? "") } };
+      } catch (e) {
+        if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
+        // revisão falhou: fica com a primeira versão (já checada)
+      }
+    }
+  }
+  return { designs };
 }
 
 export function emptyBody(): ContentBody {

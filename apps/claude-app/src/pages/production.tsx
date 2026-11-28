@@ -89,7 +89,7 @@ export function ProductionPage() {
           if (!p.sample) throw new Error("Claude indisponível.");
           const k = await knowledgeFor(c.clientId);
           if (!fontCache.has(c.clientId)) fontCache.set(c.clientId, await loadBrandFonts(k.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")));
-          const designs = await generateDesign(p.sample, skills.data, k, c, c.copy!, fontCache.get(c.clientId)!);
+          const { designs } = await generateDesign(p.sample, skills.data, k, c, c.copy!, fontCache.get(c.clientId)!);
           await ref.update(clean({ designs, designAt: now(), status: "DESIGN", updatedAt: now() }));
         } else if (kind === "approve") {
           await ref.update(clean({ status: "APPROVED", approvals: [...(c.approvals ?? []), { at: now(), by: p.userId, decision: "APPROVED" }], updatedAt: now() }));

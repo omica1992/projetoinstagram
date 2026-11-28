@@ -58,16 +58,20 @@
       return { reply: "Feito.", operations: ids.length ? [{ action: "UPDATE", id: ids[0], changes: { format: "CAROUSEL", hook: "Gancho do chat" } }] : [] };
     }
     if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", duration: 15, narration: "Oi, hoje eu te mostro como nasce o nosso pão.", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }, { seconds: 12, narration: "Veja a massa", visual: "mãos sovando", onScreenText: "Fermentação natural" }], audio: "acústico", recordingTips: ["Luz natural"] }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
-    if (text.includes("em CAMADAS editáveis")) {
-      window.__designPrompt = text;
-      const n = Number(text.match(/exatamente (\d+) peça/)[1]);
+    if (text.includes("em CAMADAS editáveis") || text.includes("DIRETOR DE ARTE fazendo a revisão final")) {
+      const review = text.includes("DIRETOR DE ARTE fazendo a revisão final");
+      if (review) { window.__reviewPrompt = text; window.__reviewImages = window.__pendingImages; } else { window.__designPrompt = text; window.__designImages = window.__pendingImages; }
+      const n = review ? (text.match(/"name":"Slide \d+"/g) || []).length || 1 : Number(text.match(/exatamente (\d+) peça/)[1]);
       const img = (text.match(/\n- ([a-z0-9]+) · IMAGE/) || [])[1];
-      return { designs: Array.from({ length: n }, (_, i) => ({ name: `Slide ${i + 1}`, background: "#F5EFE6", layers: [
-        { type: "rect", name: "Faixa", x: 0, y: 1000, w: 1080, h: 350, fill: "#c8902e" },
-        ...(img ? [{ type: "image", name: "Foto", fileId: img, x: 80, y: 80, w: 920, h: 600, fit: "cover" }] : []),
+      const logo = (text.match(/\n- ([a-z0-9]+) · LOGO/) || [])[1];
+      const designs = Array.from({ length: n }, (_, i) => ({ name: `Slide ${i + 1}`, background: "#111111", layers: [
+        { type: "rect", name: "Faixa", x: 0, y: 1000, w: 1080, h: 350, fill: "#c8902e", gradient: { from: "#C8902E", to: "#111111", angle: 180, fromOpacity: 1, toOpacity: 1 } },
+        ...(img ? [{ type: "image", name: "Foto", fileId: img, x: 80, y: 80, w: 920, h: 600, fit: "cover", radius: 24, shadow: { color: "#000000", blur: 40, x: 0, y: 20, opacity: 0.4 } }] : []),
         { type: "image", name: "Inventada", fileId: "nao-existe", x: 0, y: 0, w: 10, h: 10 },
-        { type: "text", name: "Título", text: "Chamada do Claude " + (i + 1), x: 80, y: 720, w: 920, h: 200, fontFamily: "Fraunces", fontSize: 96, fontWeight: 700, color: "corruim", align: "left" },
-      ] })) };
+        ...(logo ? [{ type: "image", name: "Logo", fileId: logo, x: 80, y: 700, w: 200, h: 100, fit: "contain" }] : []),
+        { type: "text", name: "Título", text: "Chamada do Claude " + (i + 1), x: 80, y: 820, w: 920, h: 160, fontFamily: "Fraunces", fontSize: 96, fontWeight: 700, color: review ? "#222222" : "corruim", align: "left" },
+      ] }));
+      return review ? { score: 6, summary: "Reforcei o contraste do título e do logo", designs } : { designs };
     }
     if (text.includes("Revise este conteúdo")) return { score: 7, approved: false, issues: [{ severity: "blocking", field: "legenda", problem: "Palavra proibida", fix: "Remover" }] };
     if (text.includes("manual da marca")) { window.__lastImages = window.__pendingImages || 0; return { colors: [{ name: "Dourado", hex: "#c8902e", role: "primary" }, { name: "Café", hex: "#4A2C1A", role: "secondary" }, { name: "Inválida", hex: "dourado", role: "accent" }], primaryFont: "Fraunces", secondaryFont: "Inter", typographyNotes: "Títulos em Fraunces 600", graphicStyle: "Minimalista", textures: "Textura de papel kraft e trigo estilizado", logoUsage: "Área de proteção igual à altura do P", photographicStyle: "", visualGuidelines: "Evitar fundos poluídos", summary: "Manual da Padaria com paleta dourada.", missing: ["estilo fotográfico"] }; }

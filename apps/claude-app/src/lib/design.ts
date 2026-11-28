@@ -7,13 +7,18 @@ import { metaFromName, readFontMeta, WEIGHT_NAMES, type FontMeta } from "./fonts
  */
 export interface DesignLayer {
   id: string;
-  type: "text" | "rect" | "image";
+  type: "text" | "rect" | "ellipse" | "image";
   name: string;
   x: number; y: number; w: number; h: number;
   // texto
   text?: string; fontFamily?: string; fontSize?: number; fontWeight?: number; fontStyle?: "normal" | "italic"; letterSpacing?: number; uppercase?: boolean; color?: string; align?: "left" | "center" | "right"; lineHeight?: number;
   // forma
   fill?: string; radius?: number; opacity?: number;
+  /** Degradê linear (forma) — ex.: escurecer a base de uma foto para o texto ficar legível. */
+  gradient?: { from: string; to: string; angle: number; fromOpacity?: number; toOpacity?: number } | null;
+  stroke?: { color: string; width: number } | null;
+  /** Sombra (texto, forma ou imagem) para dar profundidade. */
+  shadow?: { color: string; blur: number; x: number; y: number; opacity: number } | null;
   // imagem (do banco do cliente ou logo)
   fileId?: string; fit?: "cover" | "contain";
 }
@@ -38,10 +43,12 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
   const color = (c: unknown, d: string) => (typeof c === "string" && HEX.test(c) ? c.toUpperCase() : d);
   const layers = (Array.isArray(raw.layers) ? raw.layers : []).slice(0, 30).flatMap((l, i): DesignLayer[] => {
     if (!l || typeof l !== "object") return [];
-    const type = l.type === "text" || l.type === "rect" || l.type === "image" ? l.type : null;
+    const type = l.type === "text" || l.type === "rect" || l.type === "ellipse" || l.type === "image" ? l.type : null;
     if (!type) return [];
     if (type === "image" && (!l.fileId || !fileIds.has(l.fileId))) return []; // nunca inventar imagem
+    const sh = l.shadow && typeof l.shadow === "object" ? { color: color(l.shadow.color, "#000000"), blur: clamp(l.shadow.blur, 0, 120, 30), x: clamp(l.shadow.x, -80, 80, 0), y: clamp(l.shadow.y, -80, 80, 12), opacity: clamp(l.shadow.opacity, 0, 1, 0.35) } : null;
     const base: DesignLayer = {
+      shadow: sh,
       id: `l${i}`, type, name: String(l.name ?? type).slice(0, 40),
       x: clamp(l.x, -width, width * 2, 0), y: clamp(l.y, -height, height * 2, 0),
       w: clamp(l.w, 10, width * 2, width), h: clamp(l.h, 10, height * 2, 100), opacity: clamp(l.opacity, 0, 1, 1),
@@ -55,8 +62,12 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
         letterSpacing: clamp(l.letterSpacing, -10, 40, 0), uppercase: Boolean(l.uppercase),
         color: color(l.color, "#111111"), align: l.align === "center" || l.align === "right" ? l.align : "left", lineHeight: clamp(l.lineHeight, 0.8, 2, 1.15) }];
     }
-    if (type === "rect") return [{ ...base, fill: color(l.fill, fallbackColor), radius: clamp(l.radius, 0, 600, 0) }];
-    return [{ ...base, fileId: l.fileId, fit: l.fit === "contain" ? "contain" : "cover" }];
+    if (type === "rect" || type === "ellipse") {
+      const g = l.gradient && typeof l.gradient === "object" ? { from: color(l.gradient.from, fallbackColor), to: color(l.gradient.to, "#000000"), angle: clamp(l.gradient.angle, 0, 360, 90), fromOpacity: clamp(l.gradient.fromOpacity, 0, 1, 1), toOpacity: clamp(l.gradient.toOpacity, 0, 1, 1) } : null;
+      const st = l.stroke && typeof l.stroke === "object" ? { color: color(l.stroke.color, fallbackColor), width: clamp(l.stroke.width, 1, 40, 4) } : null;
+      return [{ ...base, fill: color(l.fill, fallbackColor), radius: clamp(l.radius, 0, 600, 0), gradient: g, stroke: st }];
+    }
+    return [{ ...base, fileId: l.fileId, fit: l.fit === "contain" ? "contain" : "cover", radius: clamp(l.radius, 0, 600, 0) }];
   });
   return { id: `d${idx}`, name: String(raw.name ?? `Peça ${idx + 1}`).slice(0, 60), width, height, background: color(raw.background, brand.colors?.find((c) => c.role === "neutral")?.hex ?? "#FFFFFF"), layers };
 }
@@ -149,11 +160,33 @@ export function fontCatalogText(fonts: FontCatalog) {
 // ───────────── Desenho ─────────────
 
 const imageCache = new Map<string, Promise<HTMLImageElement>>();
-function loadImage(url: string) {
+/**
+ * Carrega a imagem como blob local (assim o canvas não fica "contaminado" e dá para exportar e medir cores);
+ * se o servidor não permitir, carrega direto (desenha, mas sem medir).
+ */
+export function loadImage(url: string) {
   if (!imageCache.has(url)) {
-    imageCache.set(url, new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = url; }));
+    const direct = () => new Promise<HTMLImageElement>((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = url; });
+    imageCache.set(url, url.startsWith("data:") || url.startsWith("blob:") ? direct() : fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+      .then((b) => new Promise<HTMLImageElement>((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = URL.createObjectURL(b); }))
+      .catch(direct));
   }
   return imageCache.get(url)!;
+}
+
+function rgba(hex: string, a: number) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function applyShadow(ctx: CanvasRenderingContext2D, l: DesignLayer) {
+  if (!l.shadow) return;
+  ctx.shadowColor = rgba(l.shadow.color, l.shadow.opacity);
+  ctx.shadowBlur = l.shadow.blur; ctx.shadowOffsetX = l.shadow.x; ctx.shadowOffsetY = l.shadow.y;
+}
+function shapePath(ctx: CanvasRenderingContext2D, l: DesignLayer) {
+  ctx.beginPath();
+  if (l.type === "ellipse") ctx.ellipse(l.x + l.w / 2, l.y + l.h / 2, l.w / 2, l.h / 2, 0, 0, Math.PI * 2);
+  else ctx.roundRect(l.x, l.y, l.w, l.h, l.radius ?? 0);
 }
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
@@ -178,11 +211,18 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
   for (const l of d.layers) {
     ctx.save();
     ctx.globalAlpha = l.opacity ?? 1;
-    if (l.type === "rect") {
-      ctx.fillStyle = l.fill ?? "#000";
-      ctx.beginPath();
-      ctx.roundRect(l.x, l.y, l.w, l.h, l.radius ?? 0);
+    if (l.type === "rect" || l.type === "ellipse") {
+      applyShadow(ctx, l);
+      if (l.gradient) {
+        const a = ((l.gradient.angle - 90) * Math.PI) / 180, cx = l.x + l.w / 2, cy = l.y + l.h / 2;
+        const r = (Math.abs(l.w * Math.cos(a)) + Math.abs(l.h * Math.sin(a))) / 2;
+        const g = ctx.createLinearGradient(cx - Math.cos(a) * r, cy - Math.sin(a) * r, cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        g.addColorStop(0, rgba(l.gradient.from, l.gradient.fromOpacity ?? 1)); g.addColorStop(1, rgba(l.gradient.to, l.gradient.toOpacity ?? 1));
+        ctx.fillStyle = g;
+      } else ctx.fillStyle = l.fill ?? "#000";
+      shapePath(ctx, l);
       ctx.fill();
+      if (l.stroke) { ctx.shadowColor = "transparent"; ctx.strokeStyle = l.stroke.color; ctx.lineWidth = l.stroke.width; shapePath(ctx, l); ctx.stroke(); }
     } else if (l.type === "image") {
       const f = files.find((x) => x.id === l.fileId);
       if (f) {
@@ -190,7 +230,9 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
           const img = await loadImage(f.url);
           const s = l.fit === "contain" ? Math.min(l.w / img.width, l.h / img.height) : Math.max(l.w / img.width, l.h / img.height);
           const w = img.width * s, h = img.height * s;
-          ctx.beginPath(); ctx.rect(l.x, l.y, l.w, l.h); ctx.clip();
+          if (l.shadow && l.fit === "contain") applyShadow(ctx, l); // sombra acompanha o contorno de logos/recortes
+          else if (l.shadow) { applyShadow(ctx, l); ctx.fillStyle = "#000"; ctx.beginPath(); ctx.roundRect(l.x, l.y, l.w, l.h, l.radius ?? 0); ctx.fill(); ctx.shadowColor = "transparent"; }
+          if (l.fit !== "contain" || l.radius) { ctx.beginPath(); ctx.roundRect(l.x, l.y, l.w, l.h, l.radius ?? 0); ctx.clip(); }
           ctx.drawImage(img, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
         } catch { /* imagem indisponível */ }
       }
@@ -201,6 +243,7 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
       await document.fonts.load(font).catch(() => null);
       ctx.font = `${font}, "Inter", sans-serif`;
       ctx.letterSpacing = `${l.letterSpacing ?? 0}px`;
+      applyShadow(ctx, l);
       ctx.fillStyle = l.color ?? "#111";
       ctx.textBaseline = "top";
       ctx.textAlign = l.align ?? "left";
@@ -214,10 +257,19 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
   }
 }
 
-export async function designToPng(d: Design, files: ClientFile[]): Promise<Blob> {
+export async function designToPng(d: Design, files: ClientFile[], opts: { type?: "image/png" | "image/jpeg"; maxSide?: number } = {}): Promise<Blob> {
   const c = document.createElement("canvas");
   await drawDesign(c, d, files, null);
-  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Falha ao gerar a imagem."))), "image/png"));
+  let out = c;
+  if (opts.maxSide && Math.max(c.width, c.height) > opts.maxSide) {
+    const k = opts.maxSide / Math.max(c.width, c.height);
+    out = document.createElement("canvas"); out.width = Math.round(c.width * k); out.height = Math.round(c.height * k);
+    out.getContext("2d")!.drawImage(c, 0, 0, out.width, out.height);
+  }
+  return new Promise((res, rej) => {
+    try { out.toBlob((b) => (b ? res(b) : rej(new Error("Falha ao gerar a imagem."))), opts.type ?? "image/png", 0.85); }
+    catch { rej(new Error("O navegador bloqueou a exportação por causa de uma imagem externa.")); }
+  });
 }
 
 /** Qual camada está no ponto (x,y) — a de cima primeiro. */
