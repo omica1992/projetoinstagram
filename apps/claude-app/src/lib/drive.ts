@@ -93,3 +93,23 @@ export function driveErrorMessage(e: unknown): string {
   }
   return e instanceof Error && e.message ? e.message : "Não foi possível falar com o Google Drive.";
 }
+
+const STOP = new Set(("usar use usa usando coloque colocar com sem para por pela pelo das dos nas nos uma umas uns que mais menos muito pouco bem mais " +
+  "imagem imagens foto fotos fotografia fotografias design arte artes post posts carrossel slide slides layout peca pecas " +
+  "maior menor grande pequena pequeno titulo texto cor cores fundo logo marca deixar fazer quero precisa sempre tambem").split(" "));
+/** Palavras de busca a partir do pedido ("usar fotos da equipe" → ["equipe"]). */
+export function keywordsFrom(text: string): string[] {
+  const words = text.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").match(/[a-z0-9]{4,}/g) ?? [];
+  return Array.from(new Set(words.filter((w) => !STOP.has(w)).map((w) => (w.length > 5 && w.endsWith("s") ? w.slice(0, -1) : w)))).slice(0, 4);
+}
+
+/** Imagens do cliente no Drive ligadas a uma palavra: no nome do arquivo ou dentro de pastas com esse nome. */
+export async function findImagesFor(mcp: McpApi, rootId: string, keyword: string, limit = 12): Promise<DriveItem[]> {
+  const [byName, folders] = await Promise.all([
+    searchImages(mcp, rootId, keyword).then((r) => r.files).catch(() => [] as DriveItem[]),
+    search(mcp, `'${q(rootId)}' in ancestors and trashed = false and mimeType = 'application/vnd.google-apps.folder' and title contains '${q(keyword)}'`, undefined, 5).then((r) => r.files).catch(() => [] as DriveItem[]),
+  ]);
+  const inFolders = (await Promise.all(folders.slice(0, 3).map((f) => search(mcp, `'${q(f.id)}' in ancestors and trashed = false and mimeType contains 'image/'`, undefined, limit).then((r) => r.files).catch(() => [] as DriveItem[])))).flat();
+  const seen = new Set<string>();
+  return [...byName, ...inFolders].filter((f) => isImage(f) && !seen.has(f.id) && seen.add(f.id)).slice(0, limit);
+}

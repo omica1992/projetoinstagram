@@ -2,13 +2,30 @@ import { useApp } from "../app";
 import { audit, clean, newId, now } from "../lib/data";
 
 const toList = (v: string) => v.split(/[\n,;]/).map((x) => x.trim()).filter(Boolean);
-import { downloadImage, driveErrorMessage, findFolders, folderInfo, isFolder, isImage, listFolder, parseFolderId, searchImages, type DriveItem } from "../lib/drive";
+import { downloadImage, driveErrorMessage, findFolders, findImagesFor, folderInfo, isFolder, isImage, keywordsFrom, listFolder, parseFolderId, searchImages, type DriveItem } from "../lib/drive";
 import { formatSize, imageSize, optimizeImage, uploadAsset, assetErrorMessage } from "../lib/files";
 import type { Client, ClientFile } from "../lib/model";
 import { dbErrorMessage } from "../lib/platform";
 import { Button, Card, ConfirmButton, cx, Field, Modal, Notice, toast } from "../ui/kit";
 
 const { useState, useEffect } = React;
+
+/** Importa uma imagem do Drive para o banco (otimizada), guardando o link do original. */
+export async function importDriveImage(p: ReturnType<typeof useApp>["p"], client: Client, f: DriveItem, opts: { folder?: string; tags?: string[] } = {}): Promise<{ file: ClientFile; saved: number }> {
+  const original = await downloadImage(p.mcp!, f);
+  const opt = await optimizeImage(original, 2160);
+  const up = await uploadAsset(p.assets!, opt.file);
+  const dims = await imageSize(opt.file);
+  const id = newId();
+  const doc = clean({
+    kind: "IMAGE", title: f.title.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: opt.file.type, size: opt.file.size,
+    width: dims?.width, height: dims?.height, tags: (opts.tags ?? []).map((t) => t.toLowerCase()), aiTags: [], aiStatus: "PENDING", favorite: false,
+    folder: opts.folder || undefined, driveFileId: f.id, driveUrl: f.viewUrl, createdAt: now(), createdBy: p.userId,
+  }) as Omit<ClientFile, "id">;
+  await p.db!.doc(`clients/${client.id}/files/${id}`).set(doc as unknown as Record<string, unknown>);
+  window.dispatchEvent(new Event("mibia-storage"));
+  return { file: { id, ...doc } as ClientFile, saved: opt.before - opt.after };
+}
 
 /** Pasta do Google Drive vinculada ao cliente (no cabeçalho do cadastro). */
 export function DriveLink({ client }: { client: Client }) {
@@ -129,16 +146,8 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
     for (const [i, f] of list.entries()) {
       setBusy(`imp ${i + 1}/${list.length}`);
       try {
-        const original = await downloadImage(p.mcp, f);
-        const opt = await optimizeImage(original, 2160);
-        saved += opt.before - opt.after;
-        const up = await uploadAsset(p.assets, opt.file);
-        const dims = await imageSize(opt.file);
-        await p.db!.doc(`clients/${client.id}/files/${newId()}`).set(clean({
-          kind: "IMAGE", title: f.title.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: opt.file.type, size: opt.file.size,
-          width: dims?.width, height: dims?.height, tags: toList(tags).map((t) => t.toLowerCase()), aiTags: [], aiStatus: "PENDING", favorite: false,
-          folder: dest || undefined, driveFileId: f.id, driveUrl: f.viewUrl, createdAt: now(), createdBy: p.userId,
-        }));
+        const r = await importDriveImage(p, client, f, { folder: dest, tags: toList(tags) });
+        saved += r.saved;
         ok++;
       } catch (e) {
         const msg = assetErrorMessage(e, `"${f.title}"`) ?? driveErrorMessage(e);
@@ -213,4 +222,34 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
       </div>
     </Card>
   );
+}
+
+/**
+ * Antes de criar o design: se o pedido cita algo ("fotos da equipe"), procura no Drive do cliente,
+ * importa as que ainda não estão no banco e devolve o contexto com elas + uma nota para o Claude usá-las.
+ */
+export async function bringDriveImages(p: ReturnType<typeof useApp>["p"], k: import("../lib/ai").ClientKnowledge, text: string, onStep?: (s: string) => void, max = 4) {
+  const root = k.client.driveFolder;
+  if (!root || !p.mcp || !p.assets || !p.canWrite) return { knowledge: k, note: "", imported: 0 };
+  const kws = keywordsFrom(text);
+  if (!kws.length) return { knowledge: k, note: "", imported: 0 };
+  onStep?.(`Procurando “${kws.join(", ")}” no Google Drive do cliente…`);
+  const found = (await Promise.all(kws.map((w) => findImagesFor(p.mcp!, root.id, w, 12).catch(() => [] as DriveItem[])))).flat();
+  const byDrive = new Map(k.files.filter((f) => f.driveFileId).map((f) => [f.driveFileId!, f]));
+  const already = found.filter((f) => byDrive.has(f.id)).map((f) => byDrive.get(f.id)!);
+  const toImport = found.filter((f) => !byDrive.has(f.id) && Number(f.fileSize ?? 0) < 25 * 1024 * 1024).slice(0, Math.max(0, max - already.length));
+  const added: ClientFile[] = [];
+  for (const [i, f] of toImport.entries()) {
+    onStep?.(`Importando do Drive ${i + 1} de ${toImport.length}: ${f.title}…`);
+    try { added.push((await importDriveImage(p, k.client, f, { tags: kws })).file); } catch { /* segue com as outras */ }
+  }
+  // Também valem imagens do banco cujo nome/tags/pasta citam a palavra
+  const bank = k.files.filter((f) => f.kind === "IMAGE" && kws.some((w) => [f.title, f.folder ?? "", ...(f.tags ?? []), ...(f.aiTags ?? []), f.aiDescription ?? ""].join(" ").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(w)));
+  const chosen = Array.from(new Map([...added, ...already, ...bank].map((f) => [f.id, f])).values());
+  if (!chosen.length) return { knowledge: k, note: `(Nenhuma imagem encontrada no Drive ou no banco para "${kws.join(", ")}".)`, imported: 0 };
+  return {
+    knowledge: { ...k, files: [...added, ...k.files] },
+    note: `IMAGENS PEDIDAS ("${kws.join(", ")}"): use com protagonismo estas imagens do banco — ${chosen.map((f) => `${f.id} (${f.title})`).join(", ")}.`,
+    imported: added.length,
+  };
 }

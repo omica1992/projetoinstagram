@@ -8,6 +8,7 @@ import { weightLabel } from "../lib/fonts";
 import type { ClientFile, Content } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { makeZip } from "../lib/zip";
+import { bringDriveImages } from "./drive";
 import { checkDesign, tonesFor, type QualityIssue, type Tone } from "../lib/design-quality";
 import { Button, Card, ConfirmButton, cx, Field, Loading, Modal, Notice, toast } from "../ui/kit";
 
@@ -30,6 +31,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const [fontsReady, setFontsReady] = useState(0);
   const [fonts, setFonts] = useState<FontCatalog>([]);
   const [step, setStep] = useState("");
+  const [useDrive, setUseDrive] = useState(true);
+  const [sequence, setSequence] = useState(false);
   const [review, setReview] = useState<{ score: number; summary: string } | null>(null);
   const [tones, setTones] = useState<Map<string, Tone>>(new Map());
   const [issues, setIssues] = useState<QualityIssue[]>([]);
@@ -128,7 +131,10 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     if (!c.copy) return toast.err("Gere ou escreva o texto do post antes do design.");
     setBusy("gen");
     try {
-      const { designs: next, review } = await generateDesign(p.sample!, skills.data, k, c, c.copy, fonts, instruction.trim(), setStep);
+      // Pedido cita imagens ("fotos da equipe")? Busca no Drive do cliente e importa antes de criar
+      const drive = useDrive ? await bringDriveImages(p, k, instruction.trim(), setStep) : { knowledge: k, note: "", imported: 0 };
+      if (drive.imported) { toast.ok(`${drive.imported} imagem(ns) trazidas do Google Drive para o banco.`); setK(drive.knowledge); }
+      const { designs: next, review } = await generateDesign(p.sample!, skills.data, drive.knowledge, c, c.copy, fonts, [instruction.trim(), drive.note].filter(Boolean).join("\n"), setStep);
       setDesigns(next); setIdx(0); setSel(null); setReview(review ?? null);
       const st = await persist(next, designs.length ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI");
       toast.ok(isApprovedState(c.status) && st === "VALIDATION" ? "Design gerado — o conteúdo voltou para Validação." : "Design gerado. Ajuste o que quiser e salve.");
@@ -177,13 +183,22 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   );
 
   return (
-    <Modal title={`Design · ${c.title}`} onClose={close} wide>
+    <Modal title={`Design · ${c.title}`} onClose={sequence ? () => setSequence(false) : close} wide>
+      {sequence && (
+        <div className="stack">
+          <div className="row between"><strong>{designs.length} peças em sequência</strong><Button small onClick={() => setSequence(false)}>Voltar a editar</Button></div>
+          <DesignStrip designs={designs} files={files} selected={-1} large onPick={(i) => { setIdx(i); setSel(null); setSequence(false); }} redraw={fontsReady} />
+          <p className="tiny muted">Role para o lado, como no Instagram. Clique numa peça para editá-la.</p>
+        </div>
+      )}
+      {!sequence && <>
       {!k ? <Loading /> : (
         <div className="stack">
           <p className="small muted">{SIZES[c.format].label}. Clique numa camada para selecionar e arraste para mover. Design aprovado que for editado volta para Validação.</p>
           {!ro && p.sample && (
             <div className="row wrap">
               <input className="input grow" aria-label="Orientação para o design" placeholder={designs.length ? "O que mudar? (ex.: foto maior, título mais curto)" : "Orientação opcional (ex.: usar a foto da equipe)"} value={instruction} onChange={(e) => setInstruction(e.target.value)} />
+              {k.client.driveFolder && p.mcp && <label className="check small" title="Se a orientação citar algo (ex.: fotos da equipe), o Claude procura na pasta do cliente no Drive e importa as imagens"><input type="checkbox" checked={useDrive} onChange={(e) => setUseDrive(e.target.checked)} /> Buscar imagens no Drive</label>}
               <Button variant={designs.length ? "secondary" : "primary"} busy={busy === "gen"} disabled={Boolean(busy)} onClick={generate}>{designs.length ? "Refazer com Claude" : "Gerar design com Claude"}</Button>
             </div>
           )}
@@ -204,9 +219,10 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
             <div className="split">
               <div className="stack-sm grow-min">
                 {designs.length > 1 && (
-                  <div className="row wrap" role="tablist" aria-label="Peças">
-                    {designs.map((x, i) => <button key={x.id + i} role="tab" aria-selected={i === idx} className={cx("chip", i === idx && "chip-on")} onClick={() => { setIdx(i); setSel(null); }}>{i + 1}. {x.name}</button>)}
-                  </div>
+                  <>
+                    <div className="row between small"><span className="muted">{designs.length} peças — clique para editar</span><button className="link" onClick={() => setSequence(true)}>Ver todas em sequência</button></div>
+                    <DesignStrip designs={designs} files={files} selected={idx} onPick={(i) => { setIdx(i); setSel(null); }} redraw={fontsReady} />
+                  </>
                 )}
                 <canvas ref={canvas} className="design-canvas" aria-label={`Prévia: ${d?.name}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)} />
                 <div className="row wrap">
@@ -319,6 +335,26 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
           )}
         </div>
       )}
+      </>}
     </Modal>
+  );
+}
+
+/** Todas as peças lado a lado (carrossel/stories): miniaturas clicáveis ou a sequência em tamanho maior. */
+export function DesignStrip({ designs, files, selected, onPick, large, redraw }: { designs: Design[]; files: ClientFile[]; selected: number; onPick?: (i: number) => void; large?: boolean; redraw?: number }) {
+  return (
+    <div className={cx("design-strip", large && "design-strip-large")} role="list" aria-label="Peças do design">
+      {designs.map((d, i) => <StripItem key={d.id + i} d={d} files={files} i={i} on={i === selected} onPick={onPick} redraw={redraw} />)}
+    </div>
+  );
+}
+function StripItem({ d, files, i, on, onPick, redraw }: { d: Design; files: ClientFile[]; i: number; on: boolean; onPick?: (i: number) => void; redraw?: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => { if (ref.current) void drawDesign(ref.current, d, files, null); }, [d, files.length, redraw]);
+  return (
+    <button role="listitem" className={cx("strip-item", on && "strip-on")} onClick={() => onPick?.(i)} aria-label={`Peça ${i + 1}: ${d.name}`} disabled={!onPick}>
+      <canvas ref={ref} />
+      <span className="tiny">{String(i + 1).padStart(2, "0")} · {d.name}</span>
+    </button>
   );
 }

@@ -105,6 +105,8 @@
     F("img0000000002", "equipe reunião.png", "rootBeleg1234", "image/png", { fileSize: "5200000", fileExtension: "png" }),
     F("img0000000003", "produto destaque.png", "subFotos12345", "image/png", { fileSize: "2100000", fileExtension: "png" }),
     F("doc0000000001", "contrato.pdf", "rootBeleg1234", "application/pdf"),
+    F("pastaEquipe01", "Equipe", "rootBeleg1234", "application/vnd.google-apps.folder"),
+    F("img0000000004", "joao.jpg", "pastaEquipe01", "image/jpeg", { fileSize: "1800000", fileExtension: "jpg" }),
   ];
   const anc = (f, id) => { let cur = f; while (cur) { if (cur.parentId === id) return true; cur = driveFiles.find((x) => x.id === cur.parentId); } return false; };
   const mcp = {
@@ -116,7 +118,7 @@
         const qy = input.query; let list = driveFiles.filter((f) => f.id !== "raiz");
         const par = qy.match(/parentId = '([^']+)'/); if (par) list = list.filter((f) => f.parentId === par[1]);
         const an = qy.match(/'([^']+)' in ancestors/); if (an) list = list.filter((f) => anc(f, an[1]));
-        if (/mimeType = 'application\/vnd.google-apps.folder' and/.test(qy) && !/ or /.test(qy)) list = list.filter((f) => f.mimeType.includes("folder"));
+        if (/mimeType = 'application\/vnd.google-apps.folder'/.test(qy) && !/ or /.test(qy)) list = list.filter((f) => f.mimeType.includes("folder"));
         if (/or mimeType contains 'image\/'/.test(qy)) list = list.filter((f) => f.mimeType.includes("folder") || f.mimeType.startsWith("image/"));
         else if (/mimeType contains 'image\/'/.test(qy)) list = list.filter((f) => f.mimeType.startsWith("image/"));
         for (const m of qy.matchAll(/title contains '([^']+)'/g)) list = list.filter((f) => f.title.toLowerCase().includes(m[1].toLowerCase()));

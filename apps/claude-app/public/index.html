@@ -208,6 +208,13 @@ button.chip { border: 1px solid var(--line); cursor: pointer; padding: 4px 10px;
 .stepper li.step-done { color: var(--accent); border-color: transparent; }
 .stepper li.step-done::before { content: "✓ "; }
 .stepper li.step-on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.design-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x mandatory; }
+.strip-item { flex: 0 0 auto; width: 96px; display: flex; flex-direction: column; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; scroll-snap-align: start; text-align: left; color: var(--fg); font: inherit; }
+.strip-item:disabled { cursor: default; }
+.strip-item canvas { width: 100%; height: auto; border-radius: 4px; display: block; }
+.strip-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip-on { outline: 2px solid var(--accent); outline-offset: -1px; }
+.design-strip-large .strip-item { width: min(320px, 78vw); }
 .effect-box { padding: 8px; border: 1px dashed var(--line); border-radius: 6px; }
 .quality-list li { padding: 2px 0; }
 .design-canvas { width: 100%; max-width: 460px; height: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); touch-action: none; cursor: move; align-self: center; }
@@ -253,6 +260,7 @@ button.chip { border: 1px solid var(--line); cursor: pointer; padding: 4px 10px;
 .kcard-sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .kcard-title { text-align: left; background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--fg); cursor: pointer; }
 .kcard-title:hover { color: var(--accent); }
+.board-single .column { max-width: 420px; }
 .column-hint { font-size: .72rem; color: var(--muted); margin: -2px 4px 8px; }
 .stack-xs { display: flex; flex-direction: column; gap: 2px; }
 .bulkbar { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 58px); z-index: 10; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r); padding: 8px 12px; box-shadow: var(--shadow); }

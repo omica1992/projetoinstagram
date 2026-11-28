@@ -10,7 +10,9 @@ import type { Content, ContentStatus, Copy } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
 import { FORMAT_CLASS } from "./plans";
-import { DesignStudio } from "./design";
+import { DesignStrip, DesignStudio } from "./design";
+import { useKnowledge } from "../lib/knowledge";
+import { designFiles } from "../lib/ai";
 
 const { useState, useEffect } = React;
 
@@ -41,6 +43,8 @@ const PRIORITY = { LOW: "Baixa", MEDIUM: "Média", HIGH: "Alta", URGENT: "Urgent
 export function ProductionPage() {
   const { p, contents, clients, skills } = useApp();
   const [clientFilter, setClientFilter] = useState("");
+  const [formatFilter, setFormatFilter] = useState("");
+  const [stageFilter, setStageFilter] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dragId, setDragId] = useState<string | null>(null);
@@ -50,7 +54,10 @@ export function ProductionPage() {
   if (contents.loading) return <Loading stale={contents.stale} />;
   if (archivedView) return <ArchivedView onBack={() => setArchivedView(false)} />;
   const today = new Date().toISOString().slice(0, 10);
-  const cards = contents.data.filter((c) => KANBAN_COLUMNS.some((k) => k.status === c.status) && (!clientFilter || c.clientId === clientFilter));
+  const cards = contents.data.filter((c) => KANBAN_COLUMNS.some((k) => k.status === c.status) && (!clientFilter || c.clientId === clientFilter)
+    && (!formatFilter || c.format === formatFilter) && (!stageFilter || c.status === stageFilter));
+  const columns = stageFilter ? KANBAN_COLUMNS.filter((k) => k.status === stageFilter) : KANBAN_COLUMNS;
+  const filtering = Boolean(clientFilter || formatFilter || stageFilter);
   const clientName = (id: string) => clients.data.find((c) => c.id === id)?.name ?? "—";
 
   async function move(c: Content, to: ContentStatus) {
@@ -145,10 +152,19 @@ export function ProductionPage() {
             ? <Button small variant="ghost" onClick={() => setSelected(new Set())}>Desmarcar todos</Button>
             : <Button small onClick={() => setSelected(new Set(cards.map((c) => c.id)))}>Selecionar todos ({cards.length})</Button>
         )}
-        <select className="input input-narrow" aria-label="Filtrar cliente" value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+        <select className="input input-narrow" aria-label="Filtrar cliente" value={clientFilter} onChange={(e) => { setClientFilter(e.target.value); setSelected(new Set()); }}>
           <option value="">Todos os clientes</option>
           {clients.data.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
+        <select className="input input-narrow" aria-label="Filtrar formato" value={formatFilter} onChange={(e) => { setFormatFilter(e.target.value); setSelected(new Set()); }}>
+          <option value="">Todos os formatos</option>
+          {Object.entries(FORMAT_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+        <select className="input input-narrow" aria-label="Filtrar etapa" value={stageFilter} onChange={(e) => { setStageFilter(e.target.value); setSelected(new Set()); }}>
+          <option value="">Todas as etapas</option>
+          {KANBAN_COLUMNS.map((k) => <option key={k.status} value={k.status}>{k.label}</option>)}
+        </select>
+        {filtering && <Button small variant="ghost" onClick={() => { setClientFilter(""); setFormatFilter(""); setStageFilter(""); setSelected(new Set()); }}>Limpar filtros</Button>}
         <Button small variant="ghost" onClick={() => { setArchivedView(true); setSelected(new Set()); }}>🗄 Arquivados ({contents.data.filter((c) => c.status === "ARCHIVED").length})</Button>
         </div>
       </div>
@@ -173,9 +189,9 @@ export function ProductionPage() {
           </div>
         );
       })()}
-      {cards.length === 0 ? <Empty title="Nenhum card na produção">Aprove um planejamento para os conteúdos aparecerem aqui.</Empty> : (
-        <div className="board">
-          {KANBAN_COLUMNS.map((col) => {
+      {cards.length === 0 ? <Empty title={filtering ? "Nenhum card com esses filtros" : "Nenhum card na produção"}>{filtering ? "Ajuste ou limpe os filtros." : "Aprove um planejamento para os conteúdos aparecerem aqui."}</Empty> : (
+        <div className={cx("board", stageFilter && "board-single")}>
+          {columns.map((col) => {
             const list = cards.filter((c) => c.status === col.status).sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9"));
             return (
               <section key={col.status} className={cx("column", dragId && "column-drop")} onDragOver={(e) => { if (p.canWrite) e.preventDefault(); }}
@@ -377,6 +393,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
               {b.caption && !c.copy?.caption && <><dt>Legenda sugerida</dt><dd className="pre">{b.caption}</dd></>}
             </dl>
           </Card>
+          {Boolean(c.designs?.length) && <ArtPreview content={c} onOpen={() => setStudio(true)} />}
           <Card title="Conteúdo" actions={!ro && p.sample && <Button small variant={c.copy ? "secondary" : "primary"} busy={busy === "gen"} onClick={generate}>{c.copy ? "Gerar de novo" : "Gerar com Claude"}</Button>}>
             {!c.copy && !ro && <p className="small muted" style={{ marginBottom: 8 }}>Gere com o Claude (usa a base do cliente, os aprendizados e as Skills do formato) ou escreva à mão.</p>}
             <div className="stack-sm">
@@ -618,5 +635,20 @@ function ArchivedView({ onBack }: { onBack: () => void }) {
       )}
       <p className="small muted">{rows.length} de {all.length} arquivado(s).</p>
     </div>
+  );
+}
+
+/** Arte do post: todas as peças juntas (carrossel em sequência). */
+function ArtPreview({ content: c, onOpen }: { content: Content; onOpen: () => void }) {
+  const k = useKnowledge(c.clientId);
+  const [ready, setReady] = useState(0);
+  useEffect(() => {
+    if (!k.knowledge) return;
+    void loadBrandFonts(k.knowledge.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")).then(() => setReady((n) => n + 1));
+  }, [k.knowledge?.client.id, k.files.length]);
+  return (
+    <Card title={`Arte${(c.designs?.length ?? 0) > 1 ? ` · ${c.designs!.length} peças` : ""}`} actions={<Button small onClick={onOpen}>Abrir design</Button>}>
+      <DesignStrip designs={c.designs ?? []} files={designFiles(k.files)} selected={-1} large onPick={() => onOpen()} redraw={ready} />
+    </Card>
   );
 }
