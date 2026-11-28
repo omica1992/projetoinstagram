@@ -47,7 +47,8 @@ export function canvaBrief(c: Content, copy: Copy, clientName: string, pieces: n
     artTextSpec(spec).replace(/Peça/g, "Página"),
     b.hook || b.centralMessage || b.approach ? `Briefing: ${[b.hook && `gancho: ${b.hook}`, b.centralMessage && `mensagem central: ${b.centralMessage}`, b.approach && `abordagem: ${b.approach}`].filter(Boolean).join("; ")}.` : "",
     copy.slides?.some((s) => s.visual) ? `Indicação visual por slide: ${copy.slides!.map((s, i) => s.visual ? `${i + 1}) ${s.visual}` : "").filter(Boolean).join(" ")}` : "",
-    `Use as cores, fontes e logo do kit da marca. Não coloque a legenda do post na arte.`,
+    `Direção de arte: peça com conceito criativo e acabamento de agência, não template. Explore fotografia com recorte ou sobreposição, ícones consistentes, grafismos, texturas e formas em planos de profundidade; tipografia com hierarquia forte (título de impacto, palavra em destaque, pesos contrastantes); composição assimétrica e intencional, conduzindo o olhar à mensagem. Elementos editáveis em camadas. Não monte só blocos de texto em fundo colorido.`,
+    `Use rigorosamente as cores, fontes e logo do kit da marca. Não coloque a legenda do post na arte.`,
     note ? `Orientação da equipe: ${note}` : "",
   ].filter(Boolean).join("\n");
 }

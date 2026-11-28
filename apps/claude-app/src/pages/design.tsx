@@ -246,9 +246,9 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
       try {
         const drive = withDrive ? await bringDriveImages(p, kn, text, { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }, step) : { knowledge: kn, note: "", imported: 0 };
         if (drive.note.startsWith("(")) toast.err(drive.note.slice(1, -1));
-        const { designs: next, review } = await generateDesign(p.sample!, skills.data, drive.knowledge, c, copy, fonts, [text, drive.note].filter(Boolean).join("\n"), step);
+        const { designs: next, review, concept } = await generateDesign(p.sample!, skills.data, drive.knowledge, c, copy, fonts, [text, drive.note].filter(Boolean).join("\n"), step);
         step("Salvando o design…");
-        const r = await saveDesignToContent(p, c.id, next, redo ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI", { designReview: review ?? null });
+        const r = await saveDesignToContent(p, c.id, next, redo ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI", { designReview: review ?? null, designConcept: concept ? { style: String(concept.style ?? ""), idea: String(concept.idea ?? "") } : null });
         return `${next.length} peça(s)${drive.imported ? ` · ${drive.imported} foto(s) do Drive` : ""}${isApprovedState(r.before) && r.status === "VALIDATION" ? " · voltou para Validação" : ""}`;
       } catch (e) {
         throw new Error((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e));
@@ -333,6 +333,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
           ) : <Notice tone="warn">Este cliente não tem fontes na identidade visual. Cadastre a fonte principal (e os arquivos com os pesos) em Clientes › Identidade visual para o design usá-las.</Notice>}
           {generating && <Notice>⏳ {job?.step || "Gerando…"} <span className="muted">— pode fechar esta tela: o trabalho continua e você recebe um aviso quando terminar.</span></Notice>}
           {job?.status === "error" && <Notice tone="bad">A última geração falhou: {job.message}</Notice>}
+          {c.designConcept?.style && <p className="small concept-line"><span className="badge badge-accent">{c.designConcept.style}</span> {c.designConcept.idea}</p>}
           {review && review.summary && <Notice>Revisão do diretor de arte{review.score ? ` (nota da 1ª versão: ${review.score}/10)` : ""}: {review.summary}</Notice>}
           {!c.copy && <Notice>Este post ainda não tem texto. Gere ou escreva o conteúdo antes do design.</Notice>}
           {picker && k && (

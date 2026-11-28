@@ -129,8 +129,8 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
           if (!fontCache.has(c.clientId)) fontCache.set(c.clientId, await loadBrandFonts(k.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")));
           // O Claude olha as fotos do banco/Drive e escolhe as do post antes de criar
           const photos = await bringDriveImages(p, k, "", { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }).catch(() => ({ knowledge: k, note: "", imported: 0 }));
-          const { designs } = await generateDesign(p.sample, skills.data, photos.knowledge, c, c.copy!, fontCache.get(c.clientId)!, photos.note);
-          await ref.update(clean({ designs, designAt: now(), status: "DESIGN", updatedAt: now() }));
+          const { designs, review, concept } = await generateDesign(p.sample, skills.data, photos.knowledge, c, c.copy!, fontCache.get(c.clientId)!, photos.note);
+          await ref.update(clean({ designs, designAt: now(), status: "DESIGN", updatedAt: now(), designReview: review ?? null, designConcept: concept ? { style: String(concept.style ?? ""), idea: String(concept.idea ?? "") } : null }));
         } else if (kind === "approve") {
           await ref.update(clean({ status: "APPROVED", approvals: [...(c.approvals ?? []), { at: now(), by: p.userId, decision: "APPROVED" }], updatedAt: now() }));
         } else if (kind === "publish") {

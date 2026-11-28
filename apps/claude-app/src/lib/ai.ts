@@ -428,7 +428,10 @@ export async function createEventItem(sample: SampleFn, skills: Skill[], knowled
   return { ...fixed, date };
 }
 
-export interface DesignResult { designs: Design[]; review?: { score: number; summary: string } }
+export interface DesignConcept { style: string; idea: string; focal?: string; composition?: string; imagery?: string; elements?: string[]; depth?: string; typography?: string; slides?: string[]; avoid?: string[] }
+/** Estilos de composição da Diretriz de Direção de Arte (alternados entre os posts do cliente). */
+export const DESIGN_STYLES = ["editorial e sofisticado", "minimalista com impacto", "publicitário e comercial", "fotográfico e conceitual", "tipográfico e experimental", "ilustrativo", "infográfico", "composição em camadas", "recortes e sobreposições"];
+export interface DesignResult { designs: Design[]; review?: { score: number; summary: string }; concept?: DesignConcept | null }
 
 /** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, revisa vendo a arte renderizada e corrige. */
 export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, instruction = "", onStep?: (s: string) => void): Promise<DesignResult> {
@@ -459,7 +462,30 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
   const spec = artTextsFor(c.format, copy, pieces);
   const extras = [knowledge.client.name, knowledge.client.profile?.website ?? "", knowledge.client.profile?.website?.replace(/^https?:\/\/(www\.)?/, "") ?? ""].map((x) => String(x ?? "").trim()).filter(Boolean);
   const slugs = ["art-director", "graphic-designer"];
-  onStep?.("Diretor de arte criando as peças…");
+  // 1) Conceito criativo do diretor de arte (estilo variado em relação aos posts recentes do cliente)
+  onStep?.("Diretor de arte definindo o conceito…");
+  const recentStyles = knowledge.history.filter((x) => x.id !== c.id && x.designConcept?.style).sort((a, z) => (z.designAt ?? z.updatedAt ?? "").localeCompare(a.designAt ?? a.updatedAt ?? "")).slice(0, 6).map((x) => x.designConcept!.style);
+  let concept: DesignConcept | null = null;
+  try {
+    concept = (await sample.json(
+      `${GENERAL_RULES}\n\n${skillsText(skills, ["art-director"])}\n\n${clientContext(knowledge, { history: false })}\n\n## Tarefa\n` +
+      `Defina o CONCEITO de direção de arte desta peça (${c.format}, ${pieces} peça(s), ${size.width}×${size.height}px) antes de qualquer layout. Considere segmento, posicionamento, público, objetivo, mensagem principal e identidade. ` +
+      `Escolha UM estilo entre: ${DESIGN_STYLES.join("; ")}.` +
+      (recentStyles.length ? ` Os últimos posts deste cliente usaram: ${recentStyles.join("; ")} — escolha um estilo diferente, a não ser que a mensagem exija.` : "") +
+      ` Indique quais fotos do banco servem à mensagem (ids), como tratá-las (recorte, máscara, sobreposição, enquadramento), os elementos gráficos (ícones, grafismos, texturas, padrões) com função, os planos de profundidade, o tratamento tipográfico (palavra de destaque, contraste de peso/tamanho) e, em carrossel, o arranjo de cada slide dentro de um sistema consistente.` +
+      `\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}` +
+      `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
+      `\n\n## Indicação visual da copy\n${JSON.stringify((copy.slides ?? []).map((x) => x.visual ?? ""))}` +
+      `\n\n## Arquivos visuais disponíveis\n${fileList || "(nenhum)"}` +
+      `\n\n## Ícones disponíveis\n${Object.keys(ICONS).join(", ")}` +
+      (instruction ? `\n\nOrientação da equipe: ${instruction}` : "") +
+      `\n\nResponda só com JSON: {"style": string (um dos estilos), "idea": string (a ideia criativa em 1–2 frases), "focal": string, "composition": string, "imagery": string (fotos por id e tratamento), "elements": string[], "depth": string, "typography": string, "slides": string[] (arranjo de cada peça), "avoid": string[]}`,
+      { modelTier: tierFor(skills, ["art-director"], "complex") })) as DesignConcept;
+  } catch (e) {
+    if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
+    concept = null; // sem conceito, segue direto para as camadas
+  }
+  onStep?.("Designer construindo as peças…");
   const r = (await jsonWithImages(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { history: false })}\n\n## Tarefa\n` +
     `Crie o design desta peça (${c.format}, ${size.width}×${size.height}px) em CAMADAS editáveis. Gere exatamente ${pieces} peça(s)` +
@@ -479,6 +505,7 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}` +
     `\n\n## Ícones disponíveis (use com moderação, como apoio — nunca como enfeite gratuito)\n${Object.keys(ICONS).join(", ")}` +
     `\n\n## Arquivos visuais disponíveis (o tom indica sobre qual fundo cada um funciona)\n${fileList || "(nenhum — use só formas e texto)"}` +
+    (concept ? `\n\n## Conceito do diretor de arte (execute com fidelidade)\n${JSON.stringify(concept)}` : "") +
     `\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}` +
     `\n\n## Copy aprovada (referência; indicação visual de cada slide em "visual")\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
@@ -505,6 +532,8 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
         const rv = (await sample.json(
           `${GENERAL_RULES}\n\n${skillsText(skills, ["art-director"])}\n\nVocê é o DIRETOR DE ARTE fazendo a revisão final. As imagens anexadas são ${renders.length} peça(s) renderizada(s) deste design (na ordem), para o cliente ${knowledge.client.name}.` +
           `\nAvalie com rigor: contraste (texto e logo legíveis sobre o que está atrás), hierarquia visual e tipográfica, harmonia de cores (só a paleta da marca), alinhamento e respiro, profundidade e acabamento, consistência entre peças, aderência à identidade e às referências, texto cortado ou fora da caixa.` +
+          `\nCRITÉRIO FINAL — responda mentalmente às 7 perguntas e, se alguma for "não", refaça: chamaria atenção num feed profissional? existe uma ideia criativa? a direção de arte valoriza a mensagem? imagens e elementos bem resolvidos? tipografia com personalidade e hierarquia? respeita a marca sem ficar repetitiva? qualidade de boa agência? Se parecer template automático (só texto em fundo chapado, tudo centralizado, mesma fórmula), refaça seguindo o conceito.` +
+          (concept ? `\n\n## Conceito aprovado\n${JSON.stringify(concept)}` : "") +
           `\nDevolva o design CORRIGIDO (mesmo número de peças, mesmos ids de arquivos, mesmas fontes da marca) — refaça o que for preciso para ficar em nível de agência premium. NÃO altere as palavras dos textos: eles são a copy aprovada (abaixo); só mude posição, tamanho, peso, cor e quebra de linha.` +
           `\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}` +
           `\n\n${ART_DIRECTION}\n\n## Identidade visual\n${clientContext(knowledge, { history: false, references: false }).split("## Identidade visual")[1]?.split("##")[0] ?? ""}` +
@@ -514,7 +543,7 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
           { modelTier: "complex", images: renders })) as { score?: number; summary?: string; designs?: Partial<Design>[] };
         if (Array.isArray(rv?.designs) && rv.designs.length) designs = polish(rv.designs.length >= designs.length ? rv.designs : [...rv.designs, ...designs.slice(rv.designs.length)]);
         const note = copyCheckSummary(copyCheck);
-        return { designs, review: { score: Number(rv?.score) || 0, summary: [String(rv?.summary ?? ""), note && `Texto: ${note}`].filter(Boolean).join(" · ") } };
+        return { designs, concept, review: { score: Number(rv?.score) || 0, summary: [String(rv?.summary ?? ""), note && `Texto: ${note}`].filter(Boolean).join(" · ") } };
       } catch (e) {
         if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
         // revisão falhou: fica com a primeira versão (já checada)
@@ -522,7 +551,7 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     }
   }
   const note = copyCheckSummary(copyCheck);
-  return { designs, ...(note ? { review: { score: 0, summary: `Texto: ${note}` } } : {}) };
+  return { designs, concept, ...(note ? { review: { score: 0, summary: `Texto: ${note}` } } : {}) };
 }
 
 /** Refaz UMA peça usando a foto escolhida pela equipe: o Claude vê a foto e ajusta a composição ao redor dela. */

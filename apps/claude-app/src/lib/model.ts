@@ -70,6 +70,8 @@ export interface Content {
   assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string } | null;
   archivedAt?: string | null; archivedFrom?: ContentStatus | null;
   designs?: Design[] | null; designAt?: string | null;
+  /** Conceito de direção de arte do último design (estilo, ideia) — usado para variar entre posts */
+  designConcept?: { style: string; idea: string } | null;
   /** Design criado no Canva a partir deste post (link de edição) */
   canva?: { designId: string; url: string; at: string; by: string | null; brandKitId?: string | null } | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
