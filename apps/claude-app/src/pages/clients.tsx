@@ -7,7 +7,7 @@ import { ANALYZABLE, assetErrorMessage, DOC_TYPES, DOCX_TYPE, extractText, fileT
 import { useKnowledge } from "../lib/knowledge";
 import type { Brand, BrandColor, Client, ClientFile, FileKind, Profile, Reference } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
-import { Badge, Button, Card, ConfirmButton, Empty, Field, fmtDate, Loading, Modal, Notice, Tabs, toast } from "../ui/kit";
+import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, Loading, Modal, Notice, Tabs, toast } from "../ui/kit";
 
 const { useState, useMemo } = React;
 
@@ -539,7 +539,8 @@ async function deleteFile(p: ReturnType<typeof useApp>["p"], client: Client, fil
   if (file.assetId) await p.assets?.delete(file.assetId).catch(() => {});
 }
 
-function FileCard({ client, file, contain, onAnalyze, selected, onToggle }: { client: Client; file: ClientFile; contain?: boolean; onAnalyze?: () => void; selected?: boolean; onToggle?: () => void }) {
+function FileCard({ client, file, contain, onAnalyze, selected, onToggle, folders, showFolder }: { client: Client; file: ClientFile; contain?: boolean; onAnalyze?: () => void; selected?: boolean; onToggle?: () => void; folders?: string[]; showFolder?: boolean }) {
+  const [moving, setMoving] = useState(false);
   const { p } = useApp();
   const ref = p.db!.doc(`clients/${client.id}/files/${file.id}`);
   const isImg = file.mimeType.startsWith("image/");
@@ -580,10 +581,19 @@ function FileCard({ client, file, contain, onAnalyze, selected, onToggle }: { cl
               {(file.tags ?? []).map((t) => <span key={"m" + t} className="chip">{t}</span>)}
               {(file.aiTags ?? []).filter((t) => !(file.tags ?? []).includes(t)).slice(0, 8).map((t) => <span key={"a" + t} className="chip chip-ai" title="Tag do Claude">{t}</span>)}
             </div>
-            <p className="tiny muted">{file.width ? `${file.width}×${file.height} · ` : ""}{formatBytes(file.size)} · {fmtDate(file.createdAt)}</p>
+            <p className="tiny muted">{showFolder && file.folder ? `📁 ${file.folder} · ` : ""}{file.width ? `${file.width}×${file.height} · ` : ""}{formatBytes(file.size)} · {fmtDate(file.createdAt)}</p>
+            {moving && folders && (
+              <select className="input" aria-label={`Mover ${file.title} para a pasta`} value={file.folder ?? ""} onChange={async (e) => {
+                try { await ref.update({ folder: e.target.value || null }); toast.ok(e.target.value ? `Movida para "${e.target.value}".` : "Movida para Sem pasta."); setMoving(false); } catch (er) { toast.err(dbErrorMessage(er)); }
+              }}>
+                <option value="">Sem pasta</option>
+                {folders.map((f) => <option key={f} value={f}>{f}</option>)}
+              </select>
+            )}
             {p.canWrite && (
               <div className="row small">
                 <button className="link" onClick={() => setEditing(true)}>Editar</button>
+                {folders && <button className="link" onClick={() => setMoving(!moving)}>Mover</button>}
                 {onAnalyze && isImg && file.aiStatus !== "SKIPPED" && <button className="link" onClick={onAnalyze}>{file.aiStatus === "DONE" ? "Reanalisar" : "Analisar com Claude"}</button>}
                 <span className="grow" />
                 <ConfirmButton small variant="ghost" label="Excluir" question="Excluir?" confirmLabel="Excluir" onConfirm={remove} />
@@ -601,8 +611,14 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
   const [q, setQ] = useState("");
   const [onlyFav, setOnlyFav] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
+  // Pastas: null = todas; "" = sem pasta; nome = dentro da pasta
+  const [folder, setFolder] = useState<string | null>(null);
+  const [newFolder, setNewFolder] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const folders = Array.from(new Set([...(client.imageFolders ?? []), ...files.map((f) => f.folder).filter(Boolean) as string[]])).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const inFolder = (f: ClientFile) => folder === null || (folder === "" ? !f.folder : f.folder === folder);
   const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
-  const shown = files.filter((f) => (!onlyFav || f.favorite) && words.every((w) => [f.title, f.aiDescription ?? "", ...(f.tags ?? []), ...(f.aiTags ?? [])].some((s) => s.toLowerCase().includes(w))));
+  const shown = files.filter((f) => inFolder(f) && (!onlyFav || f.favorite) && words.every((w) => [f.title, f.aiDescription ?? "", ...(f.tags ?? []), ...(f.aiTags ?? [])].some((s) => s.toLowerCase().includes(w))));
   const pending = files.filter((f) => f.aiStatus === "PENDING" && ANALYZABLE.includes(f.mimeType));
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkTags, setBulkTags] = useState("");
@@ -622,6 +638,41 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
     return ok;
   }
   const fileRef = (f: ClientFile) => p.db!.doc(`clients/${client.id}/files/${f.id}`);
+  const clientRef = p.db!.doc(`clients/${client.id}`);
+  async function createFolder(name: string) {
+    const n = name.trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!n) return toast.err("Dê um nome para a pasta.");
+    if (folders.some((f) => f.toLowerCase() === n.toLowerCase())) return toast.err("Já existe uma pasta com esse nome.");
+    try {
+      await clientRef.update({ imageFolders: [...folders, n] });
+      await audit(p.db, p.userId, "folder.create", "Client", `Pasta "${n}" criada em "${client.name}"`, { clientId: client.id });
+      setNewFolder(null); setFolder(n); setSelected(new Set());
+      return n;
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  async function renameFolder(old: string, name: string) {
+    const n = name.trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!n || n === old) return setRenaming(null);
+    if (folders.some((f) => f !== old && f.toLowerCase() === n.toLowerCase())) return toast.err("Já existe uma pasta com esse nome.");
+    try {
+      await clientRef.update({ imageFolders: folders.map((f) => (f === old ? n : f)) });
+      for (const f of files.filter((x) => x.folder === old)) await fileRef(f).update({ folder: n });
+      await audit(p.db, p.userId, "folder.rename", "Client", `Pasta "${old}" renomeada para "${n}"`, { clientId: client.id });
+      setRenaming(null); setFolder(n);
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  async function deleteFolder(name: string) {
+    try {
+      for (const f of files.filter((x) => x.folder === name)) await fileRef(f).update({ folder: null });
+      await clientRef.update({ imageFolders: folders.filter((f) => f !== name) });
+      await audit(p.db, p.userId, "folder.delete", "Client", `Pasta "${name}" excluída (imagens foram para Sem pasta)`, { clientId: client.id });
+      setFolder(null); toast.ok("Pasta excluída. As imagens dela foram para “Sem pasta”.");
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  async function moveSelected(dest: string) {
+    await bulk("move", dest ? `Movidas para a pasta "${dest}"` : "Movidas para Sem pasta", (f) => fileRef(f).update({ folder: dest || null }));
+    setSelected(new Set());
+  }
   async function addTags() {
     const add = toList(bulkTags).map((t) => t.toLowerCase());
     if (!add.length) return toast.err("Escreva as tags separadas por vírgula.");
@@ -655,8 +706,36 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
   return (
     <div className="stack">
       <Card title="Enviar imagens e vídeos" sub="O Claude descreve cada imagem e gera tags de pessoas, produtos e ambientes, usadas na busca e na criação dos conteúdos.">
-        <Uploader client={client} kinds={[{ value: "IMAGE", label: "Imagem" }, { value: "VIDEO", label: "Vídeo" }]} accept="image/*,video/mp4,video/quicktime,video/webm" />
+        {folder && <p className="small" style={{ marginBottom: 6 }}>Os arquivos vão para a pasta <strong>📁 {folder}</strong>.</p>}
+        <Uploader client={client} kinds={[{ value: "IMAGE", label: "Imagem" }, { value: "VIDEO", label: "Vídeo" }]} accept="image/*,video/mp4,video/quicktime,video/webm" folder={folder || undefined} />
       </Card>
+      <div className="folder-bar" role="tablist" aria-label="Pastas">
+        <button role="tab" aria-selected={folder === null} className={cx("folder", folder === null && "folder-on")} onClick={() => { setFolder(null); setSelected(new Set()); }}>Todas <span className="tab-count">{files.length}</span></button>
+        {folders.map((f) => (
+          <button key={f} role="tab" aria-selected={folder === f} className={cx("folder", folder === f && "folder-on")} onClick={() => { setFolder(f); setSelected(new Set()); }}>📁 {f} <span className="tab-count">{files.filter((x) => x.folder === f).length}</span></button>
+        ))}
+        {files.some((x) => !x.folder) && folders.length > 0 && <button role="tab" aria-selected={folder === ""} className={cx("folder", folder === "" && "folder-on")} onClick={() => { setFolder(""); setSelected(new Set()); }}>Sem pasta <span className="tab-count">{files.filter((x) => !x.folder).length}</span></button>}
+        {p.canWrite && (newFolder === null
+          ? <button className="folder folder-new" onClick={() => setNewFolder("")}>+ Nova pasta</button>
+          : <span className="row" style={{ gap: 4 }}>
+              <input className="input input-narrow" autoFocus aria-label="Nome da nova pasta" placeholder="Nome da pasta" value={newFolder} onChange={(e) => setNewFolder(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void createFolder(newFolder); if (e.key === "Escape") setNewFolder(null); }} />
+              <Button small variant="primary" onClick={() => createFolder(newFolder)}>Criar</Button>
+              <Button small variant="ghost" onClick={() => setNewFolder(null)}>Cancelar</Button>
+            </span>)}
+      </div>
+      {p.canWrite && folder && (
+        <div className="row wrap small">
+          {renaming === null ? <>
+            <strong>📁 {folder}</strong>
+            <button className="link" onClick={() => setRenaming(folder)}>Renomear</button>
+            <ConfirmButton small variant="ghost" label="Excluir pasta" question="Excluir a pasta? As imagens dela vão para “Sem pasta”." confirmLabel="Excluir pasta" onConfirm={() => deleteFolder(folder)} />
+          </> : <>
+            <input className="input input-narrow" aria-label="Novo nome da pasta" value={renaming} onChange={(e) => setRenaming(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void renameFolder(folder, renaming)} />
+            <Button small variant="primary" onClick={() => renameFolder(folder, renaming)}>Salvar</Button>
+            <Button small variant="ghost" onClick={() => setRenaming(null)}>Cancelar</Button>
+          </>}
+        </div>
+      )}
       <div className="row wrap">
         <input className="input grow" aria-label="Buscar imagens" placeholder="Buscar por título, descrição ou tag" value={q} onChange={(e) => setQ(e.target.value)} />
         <label className="check"><input type="checkbox" checked={onlyFav} onChange={(e) => setOnlyFav(e.target.checked)} /> Só favoritas</label>
@@ -679,21 +758,25 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
           <Button small disabled={Boolean(bulkBusy)} onClick={() => bulk("fav", "Favoritadas", (f) => fileRef(f).update({ favorite: true }))}>★ Favoritar</Button>
           <Button small variant="ghost" disabled={Boolean(bulkBusy)} onClick={() => bulk("unfav", "Desfavoritadas", (f) => fileRef(f).update({ favorite: false }))}>Tirar dos favoritos</Button>
           {p.sample && sel.some((f) => ANALYZABLE.includes(f.mimeType)) && <Button small busy={Boolean(running)} disabled={Boolean(bulkBusy) || Boolean(running)} onClick={() => analyze(sel.filter((f) => ANALYZABLE.includes(f.mimeType)))}>{running ?? "Analisar com Claude"}</Button>}
-          <select className="input input-narrow" aria-label="Mover para" value="" disabled={Boolean(bulkBusy)} onChange={async (e) => {
+          <select className="input input-narrow" aria-label="Mover para a pasta" value="" disabled={Boolean(bulkBusy)} onChange={(e) => { if (e.target.value) void moveSelected(e.target.value === "__none__" ? "" : e.target.value); }}>
+            <option value="">Mover para a pasta…</option>
+            {folders.filter((f) => f !== folder).map((f) => <option key={f} value={f}>📁 {f}</option>)}
+            {folder !== "" && <option value="__none__">Sem pasta</option>}
+          </select>
+          <select className="input input-narrow" aria-label="Enviar para a identidade visual" value="" disabled={Boolean(bulkBusy)} onChange={async (e) => {
             const kind = e.target.value as FileKind; if (!kind) return;
             const label = [{ value: "IMAGE", label: "Banco de imagens" }, ...VISUAL_KINDS].find((k) => k.value === kind)?.label ?? kind;
             await bulk("kind", `Movidas para ${label}`, (f) => fileRef(f).update({ kind })); setSelected(new Set());
           }}>
-            <option value="">Mover para…</option>
-            <option value="IMAGE">Banco de imagens</option>
+            <option value="">Enviar para a identidade…</option>
             {VISUAL_KINDS.map((k) => <option key={k.value} value={k.value}>Identidade visual › {k.label}</option>)}
           </select>
           <ConfirmButton small variant="danger" label="Excluir" question={`Excluir ${sel.length} arquivo(s)? Não dá para desfazer.`} confirmLabel="Excluir" onConfirm={async () => { await bulk("delete", "Excluídas", (f) => deleteFile(p, client, f)); setSelected(new Set()); }} />
           <Button small variant="ghost" onClick={() => setSelected(new Set())}>Limpar seleção</Button>
         </div>
       )}
-      {shown.length === 0 ? <Empty title={files.length ? "Nada encontrado" : "Nenhuma imagem ainda"}>{files.length ? "Tente outras palavras." : "Envie fotos de produtos, equipe, ambientes e bastidores."}</Empty> : (
-        <div className="gallery">{shown.map((f) => <FileCard key={f.id} client={client} file={f} onAnalyze={() => analyze([f])} selected={selected.has(f.id)} onToggle={p.canWrite ? () => toggle(f.id) : undefined} />)}</div>
+      {shown.length === 0 ? <Empty title={folder ? "Pasta vazia" : files.length ? "Nada encontrado" : "Nenhuma imagem ainda"}>{folder ? "Envie imagens com esta pasta aberta ou mova imagens para cá (selecione e use “Mover para a pasta”)." : files.length ? "Tente outras palavras." : "Envie fotos de produtos, equipe, ambientes e bastidores."}</Empty> : (
+        <div className="gallery">{shown.map((f) => <FileCard key={f.id} client={client} file={f} onAnalyze={() => analyze([f])} selected={selected.has(f.id)} onToggle={p.canWrite ? () => toggle(f.id) : undefined} folders={p.canWrite ? folders : undefined} showFolder={folder === null} />)}</div>
       )}
     </div>
   );

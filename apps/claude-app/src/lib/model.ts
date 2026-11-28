@@ -19,7 +19,7 @@ export interface Brand {
 
 export interface Client {
   id: string; name: string; segment?: string; status: "ACTIVE" | "PAUSED" | "ARCHIVED"; contractedPostsPerMonth?: number | null;
-  profile?: Profile; brand?: Brand; createdAt: string; updatedAt?: string;
+  profile?: Profile; brand?: Brand; imageFolders?: string[]; createdAt: string; updatedAt?: string;
 }
 
 export type FileKind = "IMAGE" | "VIDEO" | "LOGO" | "GRAPHIC_ELEMENT" | "TEXTURE" | "ICON" | "FRAME" | "TEMPLATE" | "FONT" | "APPROVED_DESIGN" | "REJECTED_DESIGN" | "DOCUMENT" | "BRAND_MANUAL";
