@@ -8,6 +8,8 @@ import { weightLabel } from "../lib/fonts";
 import type { ClientFile, Content } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { makeZip } from "../lib/zip";
+import { runJob } from "../lib/jobs";
+import { useJobs } from "../ui/jobs";
 import { bringDriveImages } from "./drive";
 import { checkDesign, tonesFor, type QualityIssue, type Tone } from "../lib/design-quality";
 import { Button, Card, ConfirmButton, cx, Field, Loading, Modal, Notice, toast } from "../ui/kit";
@@ -16,6 +18,20 @@ const { useState, useEffect, useRef } = React;
 
 function slug(s: string) {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 50) || "design";
+}
+
+/** Grava o design no conteúdo lendo a versão atual do banco (funciona mesmo com a tela fechada). */
+export async function saveDesignToContent(p: ReturnType<typeof useApp>["p"], contentId: string, next: Design[], note: string, source: "AI" | "HUMAN", extra: Record<string, unknown> = {}) {
+  const ref = p.db!.doc(`contents/${contentId}`);
+  const cur = (await ref.get()).data() as unknown as Content;
+  const status = cur.status === "COPY" && next.length ? "DESIGN" : statusAfterEdit(cur.status);
+  const prev = cur.versions ?? [];
+  await ref.update(clean({
+    designs: next, designAt: now(), status, updatedAt: now(), ...extra,
+    versions: [...prev, { n: (prev[prev.length - 1]?.n ?? 0) + 1, at: now(), by: p.userId, source, note: status !== cur.status && isApprovedState(cur.status) ? `${note} (voltou para Validação)` : note, snapshot: { title: cur.title, body: cur.body, copy: cur.copy ?? undefined } }].slice(-20),
+  }));
+  await audit(p.db, p.userId, "content.design", "Content", `${note}: "${cur.title}"`, { entityId: contentId, clientId: cur.clientId });
+  return { status, before: cur.status };
 }
 
 /** Estúdio de design de um conteúdo: gera com o Claude, edita as camadas e exporta. */
@@ -30,10 +46,17 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const [instruction, setInstruction] = useState("");
   const [fontsReady, setFontsReady] = useState(0);
   const [fonts, setFonts] = useState<FontCatalog>([]);
-  const [step, setStep] = useState("");
   const [useDrive, setUseDrive] = useState(true);
   const [sequence, setSequence] = useState(false);
-  const [review, setReview] = useState<{ score: number; summary: string } | null>(null);
+  const review = c.designReview ?? null;
+  const jobsNow = useJobs();
+  const job = [...jobsNow].reverse().find((j) => j.target === c.id && j.kind === "design");
+  const generating = job?.status === "running";
+  // Quando o design gerado em segundo plano chega, a tela aberta mostra a versão nova (se não houver edição pendente)
+  useEffect(() => {
+    const incoming = JSON.stringify(c.designs ?? []);
+    if (incoming !== JSON.stringify(designs) && (JSON.stringify(designs) === saved || !designs.length)) { setDesigns(c.designs ?? []); setSaved(incoming); setIdx(0); setSel(null); }
+  }, [c.designAt]);
   const [tones, setTones] = useState<Map<string, Tone>>(new Map());
   const [issues, setIssues] = useState<QualityIssue[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -115,33 +138,29 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   }
 
   async function persist(next: Design[], note: string, source: "AI" | "HUMAN") {
-    const status = c.status === "COPY" && next.length ? "DESIGN" : statusAfterEdit(c.status);
-    const prev = c.versions ?? [];
-    await p.db!.doc(`contents/${c.id}`).update(clean({
-      designs: next, designAt: now(), status, updatedAt: now(),
-      versions: [...prev, { n: (prev[prev.length - 1]?.n ?? 0) + 1, at: now(), by: p.userId, source, note: status !== c.status && isApprovedState(c.status) ? `${note} (voltou para Validação)` : note, snapshot: { title: c.title, body: c.body, copy: c.copy ?? undefined } }].slice(-20),
-    }));
-    await audit(p.db, p.userId, "content.design", "Content", `${note}: "${c.title}"`, { entityId: c.id, clientId: c.clientId });
+    const r = await saveDesignToContent(p, c.id, next, note, source);
     setSaved(JSON.stringify(next));
-    return status;
+    return r.status;
   }
 
-  async function generate() {
+  /** Roda como tarefa global: continua se a tela for fechada e avisa quando terminar. */
+  function generate() {
     if (!k) return;
     if (!c.copy) return toast.err("Gere ou escreva o texto do post antes do design.");
-    setBusy("gen");
-    try {
-      // Pedido cita imagens ("fotos da equipe")? Busca no Drive do cliente e importa antes de criar
-      const drive = useDrive ? await bringDriveImages(p, k, instruction.trim(), { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }, setStep) : { knowledge: k, note: "", imported: 0 };
-      if (drive.imported) { toast.ok(`${drive.imported} foto(s) do Google Drive escolhidas pelo Claude e trazidas para o banco.`); setK(drive.knowledge); }
-      else if (drive.note.startsWith("(")) toast.err(drive.note.slice(1, -1));
-      const { designs: next, review } = await generateDesign(p.sample!, skills.data, drive.knowledge, c, c.copy, fonts, [instruction.trim(), drive.note].filter(Boolean).join("\n"), setStep);
-      setDesigns(next); setIdx(0); setSel(null); setReview(review ?? null);
-      const st = await persist(next, designs.length ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI");
-      toast.ok(isApprovedState(c.status) && st === "VALIDATION" ? "Design gerado — o conteúdo voltou para Validação." : "Design gerado. Ajuste o que quiser e salve.");
-      setInstruction("");
-    } catch (e) { toast.err((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e)); }
-    finally { setBusy(null); setStep(""); }
+    const kn = k, text = instruction.trim(), redo = designs.length > 0, withDrive = useDrive, copy = c.copy;
+    setInstruction("");
+    void runJob({ label: `Design: ${c.title}`, kind: "design", target: c.id, href: `producao-${c.id}` }, async (step) => {
+      try {
+        const drive = withDrive ? await bringDriveImages(p, kn, text, { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }, step) : { knowledge: kn, note: "", imported: 0 };
+        if (drive.note.startsWith("(")) toast.err(drive.note.slice(1, -1));
+        const { designs: next, review } = await generateDesign(p.sample!, skills.data, drive.knowledge, c, copy, fonts, [text, drive.note].filter(Boolean).join("\n"), step);
+        step("Salvando o design…");
+        const r = await saveDesignToContent(p, c.id, next, redo ? "Design refeito pelo Claude" : "Design gerado pelo Claude", "AI", { designReview: review ?? null });
+        return `${next.length} peça(s)${drive.imported ? ` · ${drive.imported} foto(s) do Drive` : ""}${isApprovedState(r.before) && r.status === "VALIDATION" ? " · voltou para Validação" : ""}`;
+      } catch (e) {
+        throw new Error((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e));
+      }
+    });
   }
   async function save() {
     setBusy("save");
@@ -199,8 +218,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
           {!ro && p.sample && (
             <div className="row wrap">
               <input className="input grow" aria-label="Orientação para o design" placeholder={designs.length ? "O que mudar? (ex.: foto maior, título mais curto)" : "Orientação opcional (ex.: usar a foto da equipe)"} value={instruction} onChange={(e) => setInstruction(e.target.value)} />
-              {k.client.driveFolder && p.mcp && <label className="check small" title="O Claude olha as fotos da pasta do cliente no Drive, escolhe as que combinam com o post e importa só essas"><input type="checkbox" checked={useDrive} onChange={(e) => setUseDrive(e.target.checked)} /> Buscar imagens no Drive</label>}
-              <Button variant={designs.length ? "secondary" : "primary"} busy={busy === "gen"} disabled={Boolean(busy)} onClick={generate}>{designs.length ? "Refazer com Claude" : "Gerar design com Claude"}</Button>
+              <label className="check small" title="O Claude olha as fotos do banco (e da pasta do Drive, se houver) e escolhe as que combinam com este post"><input type="checkbox" checked={useDrive} onChange={(e) => setUseDrive(e.target.checked)} /> Claude escolhe as fotos{k.client.driveFolder && p.mcp ? " (banco e Drive)" : ""}</label>
+              <Button variant={designs.length ? "secondary" : "primary"} busy={generating} disabled={Boolean(busy) || generating} onClick={generate}>{designs.length ? "Refazer com Claude" : "Gerar design com Claude"}</Button>
             </div>
           )}
           {fonts.length ? (
@@ -208,7 +227,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
               {!ro && designs.some((d) => d.layers.some((l) => l.type === "text" && !fonts.some((f) => f.family === l.fontFamily))) && <> · <button className="link" onClick={applyBrandFonts}>aplicar as fontes da marca nos textos</button></>}
             </p>
           ) : <Notice tone="warn">Este cliente não tem fontes na identidade visual. Cadastre a fonte principal (e os arquivos com os pesos) em Clientes › Identidade visual para o design usá-las.</Notice>}
-          {busy === "gen" && step && <p className="small" aria-live="polite">⏳ {step}</p>}
+          {generating && <Notice>⏳ {job?.step || "Gerando…"} <span className="muted">— pode fechar esta tela: o trabalho continua e você recebe um aviso quando terminar.</span></Notice>}
+          {job?.status === "error" && <Notice tone="bad">A última geração falhou: {job.message}</Notice>}
           {review && review.summary && <Notice>Revisão do diretor de arte{review.score ? ` (nota da 1ª versão: ${review.score}/10)` : ""}: {review.summary}</Notice>}
           {!c.copy && <Notice>Este post ainda não tem texto. Gere ou escreva o conteúdo antes do design.</Notice>}
           {designs.length === 0 ? (

@@ -1,3 +1,4 @@
+import { JobsMenu } from "./ui/jobs";
 import { initPlatform, type Platform } from "./lib/platform";
 import { useCollection, type Live } from "./lib/data";
 import type { Client, Content, Plan, Skill } from "./lib/model";
@@ -86,6 +87,7 @@ export function App() {
   else if (hash === "planejamento") page = <PlansPage />;
   else if (hash.startsWith("plano-")) page = <PlanDetail id={hash.slice(6)} />;
   else if (hash === "producao") page = <ProductionPage />;
+  else if (hash.startsWith("producao-")) page = <ProductionPage openId={hash.slice(9)} />;
   else if (hash === "skills") page = <SkillsPage />;
   else if (hash.startsWith("skill-")) page = <SkillDetail slug={hash.slice(6)} />;
   else if (hash === "ajustes") page = <SettingsPage />;
@@ -104,6 +106,7 @@ export function App() {
               <a key={n.label} href={"#" + n.hash} className={cx("nav-link", n.match(hash) && "nav-on")} onClick={(e) => { e.preventDefault(); go(n.hash); }}>{n.label}</a>
             ))}
           </nav>
+          <JobsMenu go={go} />
           {!p.sample && <span className="badge badge-warn" title="O Claude não está disponível nesta visualização">IA indisponível</span>}
         </header>
         <main className="main">

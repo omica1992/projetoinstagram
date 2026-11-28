@@ -11,6 +11,9 @@ import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
 import { FORMAT_CLASS } from "./plans";
 import { DesignStrip, DesignStudio } from "./design";
+import { bringDriveImages } from "./drive";
+import { runJob } from "../lib/jobs";
+import { useJobs } from "../ui/jobs";
 import { useKnowledge } from "../lib/knowledge";
 import { designFiles } from "../lib/ai";
 
@@ -40,12 +43,13 @@ const STAGE_HINT: Partial<Record<ContentStatus, string>> = {
 
 const PRIORITY = { LOW: "Baixa", MEDIUM: "Média", HIGH: "Alta", URGENT: "Urgente" } as const;
 
-export function ProductionPage() {
+export function ProductionPage({ openId }: { openId?: string } = {}) {
   const { p, contents, clients, skills } = useApp();
   const [clientFilter, setClientFilter] = useState("");
   const [formatFilter, setFormatFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(openId ?? null);
+  useEffect(() => { if (openId) setOpen(openId); }, [openId]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dragId, setDragId] = useState<string | null>(null);
   const [bulk, setBulk] = useState<string | null>(null);
@@ -84,11 +88,27 @@ export function ProductionPage() {
   };
   async function runBulk(kind: BulkKind) {
     const targets = sel.filter(BULK[kind].applies);
+    // Gerações com o Claude rodam como tarefa: continuam se a pessoa sair da Produção e avisam ao terminar
+    if (BULK[kind].ai) {
+      setSelected(new Set());
+      toast.ok(`${BULK[kind].label}: ${targets.length} card(s) em andamento. Acompanhe em “Tarefas”, no topo.`);
+      void runJob({ label: BULK[kind].label, kind: `bulk-${kind}`, href: "producao" }, async (step) => {
+        const ok = await processBulk(kind, targets, (i, c) => step(`${i + 1} de ${targets.length}: ${c.title}`));
+        return `${ok} de ${targets.length} card(s).`;
+      });
+      return;
+    }
     setBulk(kind);
+    const ok = await processBulk(kind, targets, (i) => setBulkMsg(`${i + 1} de ${targets.length}…`));
+    toast.ok(`${BULK[kind].label}: ${ok} de ${targets.length} card(s).`);
+    setBulk(null); setBulkMsg(""); setSelected(new Set());
+  }
+
+  async function processBulk(kind: BulkKind, targets: Content[], progress: (i: number, c: Content) => void) {
     let ok = 0;
     const fontCache = new Map<string, FontCatalog>();
     for (const [i, c] of targets.entries()) {
-      setBulkMsg(`${i + 1} de ${targets.length}…`);
+      progress(i, c);
       try {
         const ref = p.db!.doc(`contents/${c.id}`);
         if (kind === "copy") {
@@ -98,7 +118,9 @@ export function ProductionPage() {
           if (!p.sample) throw new Error("Claude indisponível.");
           const k = await knowledgeFor(c.clientId);
           if (!fontCache.has(c.clientId)) fontCache.set(c.clientId, await loadBrandFonts(k.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")));
-          const { designs } = await generateDesign(p.sample, skills.data, k, c, c.copy!, fontCache.get(c.clientId)!);
+          // O Claude olha as fotos do banco/Drive e escolhe as do post antes de criar
+          const photos = await bringDriveImages(p, k, "", { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }).catch(() => ({ knowledge: k, note: "", imported: 0 }));
+          const { designs } = await generateDesign(p.sample, skills.data, photos.knowledge, c, c.copy!, fontCache.get(c.clientId)!, photos.note);
           await ref.update(clean({ designs, designAt: now(), status: "DESIGN", updatedAt: now() }));
         } else if (kind === "approve") {
           await ref.update(clean({ status: "APPROVED", approvals: [...(c.approvals ?? []), { at: now(), by: p.userId, decision: "APPROVED" }], updatedAt: now() }));
@@ -117,8 +139,7 @@ export function ProductionPage() {
       }
     }
     await audit(p.db, p.userId, `content.bulk.${kind}`, "Content", `${BULK[kind].label}: ${ok} card(s)`);
-    toast.ok(`${BULK[kind].label}: ${ok} de ${targets.length} card(s).`);
-    setBulk(null); setBulkMsg(""); setSelected(new Set());
+    return ok;
   }
 
   async function knowledgeFor(clientId: string): Promise<ClientKnowledge> {
@@ -254,10 +275,16 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   const ro = !p.canWrite;
   const ref = p.db!.doc(`contents/${c.id}`);
 
-  async function generate() {
-    setBusy("gen");
-    try { await onGenerate(c); toast.ok("Copy gerada."); } catch (e) { toast.err(sampleErrorMessage(e)); } finally { setBusy(null); }
+  // Roda como tarefa global: continua com a tela fechada e avisa quando terminar
+  function generate() {
+    void runJob({ label: `Texto: ${c.title}`, kind: "copy", target: c.id, href: `producao-${c.id}` }, async (step) => {
+      step("Claude escrevendo o texto…");
+      try { await onGenerate(c); return "Copy gerada."; } catch (e) { throw new Error(sampleErrorMessage(e)); }
+    });
   }
+  const jobsNow = useJobs();
+  const genJob = [...jobsNow].reverse().find((j) => j.target === c.id && j.kind === "copy");
+  const generatingCopy = genJob?.status === "running";
   async function review() {
     setBusy("rev");
     try {
@@ -353,7 +380,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
           {!ro && (
             <div className="actionbar" role="toolbar" aria-label="Ações do post">
               <span className="actionbar-label">Próximo passo</span>
-              {c.status === "COPY" && !c.copy && p.sample && <Button small variant="primary" busy={busy === "gen"} onClick={generate}>Gerar texto com Claude</Button>}
+              {c.status === "COPY" && !c.copy && p.sample && <Button small variant="primary" busy={generatingCopy} disabled={generatingCopy} onClick={generate}>Gerar texto com Claude</Button>}
               {c.status === "COPY" && c.copy && <Button small variant="primary" onClick={() => onMove(c, "DESIGN")}>Texto pronto: enviar para Design</Button>}
               {c.status === "DESIGN" && !c.designs?.length && <Button small variant="primary" onClick={() => setStudio(true)}>Gerar design</Button>}
               {c.status === "DESIGN" && Boolean(c.designs?.length) && <Button small variant="primary" onClick={() => onMove(c, "VALIDATION")}>Arte pronta: enviar para validação</Button>}
@@ -394,7 +421,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
             </dl>
           </Card>
           {Boolean(c.designs?.length) && <ArtPreview content={c} onOpen={() => setStudio(true)} />}
-          <Card title="Conteúdo" actions={!ro && p.sample && <Button small variant={c.copy ? "secondary" : "primary"} busy={busy === "gen"} onClick={generate}>{c.copy ? "Gerar de novo" : "Gerar com Claude"}</Button>}>
+          <Card title="Conteúdo" actions={!ro && p.sample && <Button small variant={c.copy ? "secondary" : "primary"} busy={generatingCopy} disabled={generatingCopy} onClick={generate}>{c.copy ? "Gerar de novo" : "Gerar com Claude"}</Button>}>
             {!c.copy && !ro && <p className="small muted" style={{ marginBottom: 8 }}>Gere com o Claude (usa a base do cliente, os aprendizados e as Skills do formato) ou escreva à mão.</p>}
             <div className="stack-sm">
               <Field label="Chamada principal" id="cp-headline"><input id="cp-headline" className="input" disabled={ro} value={copy.headline ?? ""} onChange={(e) => setCopy({ ...copy, headline: e.target.value })} /></Field>

@@ -396,7 +396,7 @@ const ART_DIRECTION = `## Padrão de qualidade (agência premium — inegociáve
 - PROFUNDIDADE E DETALHES: trabalhe em planos — fundo (cor/textura/foto), formas de apoio (blocos, círculos, faixas, molduras finas), conteúdo e acabamentos (sombras suaves, degradês sutis, contornos finos, pequenos grafismos da marca, numeração de slide "01/05", selo ou assinatura com o logo). Evite composição chapada com só um retângulo e um texto.
 - HARMONIA: paleta da marca com proporção ~60/30/10 (dominante, apoio, destaque); alinhamentos em grid de 12 colunas com margem de 80px; respiro generoso; elementos alinhados entre si; consistência de estilo entre todas as peças do carrossel.
 - IDENTIDADE E REFERÊNCIAS: siga o estilo gráfico, texturas, uso do logo e diretrizes da identidade; inspire-se nas referências visuais enviadas (composição, tratamento de foto, densidade), sem copiar.
-- FOTO: quando houver foto adequada no banco, use-a com protagonismo (cover), recorte intencional e tratamento (degradê/sobreposição) para integrar com a marca.`;
+- FOTO: o cliente tem fotos reais no banco — use-as. Sempre que houver foto adequada (veja as descrições), coloque ao menos uma com protagonismo (cover), recorte intencional e tratamento (degradê/sobreposição) para integrar com a marca. Só resolva sem foto se nenhuma servir ao tema ou se a equipe pedir.`;
 
 const LAYER_SHAPE = `{"type": "rect"|"ellipse", "name": string, "x": number, "y": number, "w": number, "h": number, "fill": "#RRGGBB", "radius": number, "opacity": number, "gradient": {"from": "#RRGGBB", "to": "#RRGGBB", "angle": number, "fromOpacity": number, "toOpacity": number} | null, "stroke": {"color": "#RRGGBB", "width": number} | null, "shadow": {"color": "#RRGGBB", "blur": number, "x": number, "y": number, "opacity": number} | null} | ` +
   `{"type": "image", "name": string, "fileId": string, "x": number, "y": number, "w": number, "h": number, "fit": "cover"|"contain", "radius": number, "opacity": number, "shadow": {...} | null} | ` +
@@ -422,7 +422,10 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
   const brand = knowledge.client.brand ?? {};
   onStep?.("Analisando logos, imagens e referências…");
   const tones = await tonesFor(files);
-  const fileList = files.slice(0, 40).map((f) => {
+  // Prioridade na lista: logos, fotos com descrição (o Claude sabe o que tem nelas), depois o resto
+  const rank = (f: ClientFile) => (f.kind === "LOGO" ? 0 : f.kind === "IMAGE" && f.aiDescription ? 1 : f.kind === "IMAGE" ? 3 : 2);
+  const ordered = [...files].sort((a, b) => rank(a) - rank(b));
+  const fileList = [...ordered.filter((f) => f.kind === "LOGO").slice(0, 6), ...ordered.filter((f) => f.kind !== "LOGO")].slice(0, 40).map((f) => {
     const tone = toneLabel(tones.get(f.id) ?? { lum: 0.5, transparent: false, known: false });
     return `- ${f.id} · ${f.kind} · ${f.title}${f.width ? ` · ${f.width}×${f.height}` : ""}${tone ? ` · ${tone}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`;
   }).join("\n");

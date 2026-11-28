@@ -95,7 +95,7 @@ const fs = require("fs");
   await page.click(".actionbar button:has-text('Gerar texto com Claude')"); await page.getByText("Copy gerada.").first().waitFor();
   await page.click(".actionbar button:has-text('Já gerar o design')");
   await page.click("button:has-text('Gerar design com Claude')");
-  await page.getByText("Design gerado").first().waitFor();
+  await page.getByText(/✓ Pronto — Design/).first().waitFor({ timeout: 30000 });
   const dp = await page.evaluate(() => window.__designPrompt);
   if (!dp.includes("exatamente 2 peça") || !dp.includes("img1 · IMAGE")) throw new Error("prompt do design incompleto");
   if (!dp.includes('"Lora" (fonte principal): pesos 400 Regular, 700 Bold; tem itálico') || !dp.includes('"Jura" (fonte secundária): pesos 300 Light') || !dp.includes("TIPOGRAFIA (obrigatório)")) throw new Error("tipografia não foi ao Claude: " + dp.slice(dp.indexOf("## Tipografia"), dp.indexOf("## Tipografia") + 300));

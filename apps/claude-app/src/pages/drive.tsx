@@ -261,90 +261,111 @@ async function importDownloaded(p: ReturnType<typeof useApp>["p"], client: Clien
 
 const WANTS_IMAGES = /(imagem|imagens|foto|fotos|fotografia|retrato|pessoa|equipe|evento|cliente|produto|ambiente)/i;
 
+/** Prévia de uma imagem já guardada no banco (mesma origem: dá para ler os pixels). */
+async function bankPreview(url: string, side = 640): Promise<Blob | null> {
+  try { const b = await (await fetch(url)).blob(); return await preview(b, side); } catch { return null; }
+}
+
 /**
- * Antes de criar o design: busca fotos na pasta do cliente no Drive e deixa o CLAUDE ESCOLHER OLHANDO para elas
- * (nomes de câmera como "THA07274.jpg" não dizem nada). Importa só as escolhidas, já com descrição e tags,
- * e devolve o contexto com elas + uma nota para o design usá-las.
+ * Antes de criar o design, o CLAUDE OLHA AS FOTOS e escolhe as que combinam com o post:
+ * - fotos do banco ainda sem descrição (nomes de câmera como "THA07274" não dizem nada);
+ * - fotos da pasta do cliente no Drive (até 10 MB, limite do conector), se houver pasta vinculada.
+ * As fotos vistas ganham descrição e tags no banco; as escolhidas do Drive são importadas.
+ * Fotos do banco que já têm descrição chegam ao design pelo texto (não precisam ser vistas de novo).
  */
 export async function bringDriveImages(
   p: ReturnType<typeof useApp>["p"], k: import("../lib/ai").ClientKnowledge, text: string,
   post: { title: string; theme?: string; hook?: string; format: string }, onStep?: (s: string) => void, max = 3,
 ) {
   const none = { knowledge: k, note: "", imported: 0 };
-  const root = k.client.driveFolder;
-  if (!root || !p.mcp || !p.assets || !p.canWrite || !p.sample) return none;
-  const bankPhotos = k.files.filter((f) => f.kind === "IMAGE" && f.mimeType?.startsWith("image/"));
-  // Busca no Drive quando a orientação pede imagens/algo específico, ou quando o banco quase não tem fotos
-  if (!WANTS_IMAGES.test(text) && keywordsFrom(text).length === 0 && bankPhotos.length >= 3) return none;
-
-  onStep?.("Procurando fotos na pasta do cliente no Google Drive…");
-  const kws = keywordsFrom(text);
-  const byDrive = new Map(k.files.filter((f) => f.driveFileId).map((f) => [f.driveFileId!, f]));
-  const named = (await Promise.all(kws.map((w) => findImagesFor(p.mcp!, root.id, w, 8).catch(() => [] as DriveItem[])))).flat();
-  let all: DriveItem[] = [];
-  // Percorre algumas páginas: fotos acima de 10 MB não podem ser baixadas pelo conector, então juntamos as que cabem
-  try {
-    let token: string | undefined;
-    for (let page = 0; page < 4; page++) {
-      const r = await searchImages(p.mcp, root.id, "", token);
-      all.push(...r.files);
-      token = r.next;
-      if (!token || all.filter((f) => isImage(f) && !tooBig(f) && !byDrive.has(f.id)).length >= 12) break;
-    }
-  } catch (e) { throw new Error(driveErrorMessage(e)); }
-  const fresh = (list: DriveItem[]) => list.filter((f) => isImage(f) && !byDrive.has(f.id) && !tooBig(f));
-  const bigOnes = all.filter((f) => isImage(f) && tooBig(f)).length;
-  // Candidatas: primeiro as que o nome/pasta casam com o pedido; depois uma amostra espalhada da pasta
-  const pool = fresh(all);
-  const step = Math.max(1, Math.floor(pool.length / 6));
-  const spread = pool.filter((_, i) => i % step === 0);
-  const seen = new Set<string>();
+  if (!p.sample || !p.canWrite) return none;
   const caps = await p.sample.limits().catch(() => null);
-  const maxLook = Math.min(6, Math.max(0, (caps?.images?.maxCount ?? 0)));
-  if (!maxLook) return { ...none, note: "(Esta visualização não permite o Claude ver imagens; importe as fotos do Drive pelo Banco de imagens.)" };
-  const candidates = [...fresh(named), ...spread].filter((f) => !seen.has(f.id) && seen.add(f.id)).slice(0, maxLook);
-  if (!candidates.length) {
-    if (bigOnes) return { ...none, note: `(As ${bigOnes} foto(s) da pasta do Drive têm mais de 10 MB, o limite do conector do Google Drive. Envie versões menores para o Drive ou suba as fotos direto no Banco de imagens — o app otimiza no envio.)` };
-    if (!bankPhotos.length) return { ...none, note: "(Nenhuma foto encontrada na pasta do Drive do cliente.)" };
-    return none;
-  }
+  const maxLook = Math.min(8, caps?.images?.maxCount ?? 0);
+  if (!maxLook) return none;
+  const kws = keywordsFrom(text);
+  const bankPhotos = k.files.filter((f) => f.kind === "IMAGE" && f.mimeType?.startsWith("image/"));
+  const described = bankPhotos.filter((f) => f.aiDescription);
+  const matchesText = (f: ClientFile) => kws.some((w) => [f.title, f.folder ?? "", ...(f.tags ?? []), ...(f.aiTags ?? []), f.aiDescription ?? ""].join(" ").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes(w));
+  // Já há fotos descritas que combinam com o pedido: o design escolhe entre elas pelo texto
+  if (described.filter(matchesText).length >= 2 && !WANTS_IMAGES.test(text)) return none;
 
-  // Baixa as candidatas e gera prévias para o Claude olhar
-  const got: { f: DriveItem; file: File; prev: Blob }[] = [];
-  let lastErr = "";
-  for (const [i, f] of candidates.entries()) {
-    onStep?.(`Baixando foto ${i + 1} de ${candidates.length} do Drive…`);
-    try { const file = await downloadImage(p.mcp, f); const prev = await preview(file); if (prev) got.push({ f, file, prev }); else lastErr = "não foi possível abrir a imagem baixada"; }
-    catch (e) { lastErr = e instanceof Error ? e.message : String(e); await logDriveError(p, k.client.id, f, e); if (["not_in_manifest", "not_granted", "needs_reauth", "server_not_connected"].includes((e as { code?: string })?.code ?? "")) throw new Error(driveErrorMessage(e)); }
+  type Cand = { from: "bank"; file: ClientFile; prev: Blob } | { from: "drive"; f: DriveItem; file: File; prev: Blob };
+  const cands: Cand[] = [];
+  // 1) Banco: fotos ainda sem descrição (amostra espalhada, favoritas primeiro)
+  const undescribed = bankPhotos.filter((f) => !f.aiDescription).sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
+  const spreadOf = <T,>(list: T[], n: number) => { if (list.length <= n) return list; const st = list.length / n; return Array.from({ length: n }, (_, i) => list[Math.floor(i * st)]); };
+  const root = k.client.driveFolder;
+  const driveSlots = root && p.mcp && p.assets ? Math.min(3, maxLook) : 0;
+  const bankPick = spreadOf(undescribed, maxLook - (undescribed.length ? Math.min(driveSlots, Math.floor(maxLook / 3)) : driveSlots));
+  for (const [i, f] of bankPick.entries()) {
+    onStep?.(`Preparando foto ${i + 1} de ${bankPick.length} do banco…`);
+    const prev = await bankPreview(f.url);
+    if (prev) cands.push({ from: "bank", file: f, prev });
   }
-  if (!got.length) return { ...none, note: `(Não consegui baixar as fotos do Drive: ${lastErr || "motivo desconhecido"}. O detalhe ficou no registro de atividades.)` };
+  // 2) Drive: completa com fotos que cabem no limite do conector
+  let driveNote = "";
+  if (root && p.mcp && p.assets && cands.length < maxLook) {
+    onStep?.("Procurando fotos na pasta do cliente no Google Drive…");
+    const byDrive = new Set(k.files.filter((f) => f.driveFileId).map((f) => f.driveFileId!));
+    const named = (await Promise.all(kws.map((w) => findImagesFor(p.mcp!, root.id, w, 8).catch(() => [] as DriveItem[])))).flat();
+    const all: DriveItem[] = [];
+    try {
+      let token: string | undefined;
+      for (let page = 0; page < 4; page++) {
+        const r = await searchImages(p.mcp, root.id, "", token);
+        all.push(...r.files); token = r.next;
+        if (!token || all.filter((f) => isImage(f) && !tooBig(f) && !byDrive.has(f.id)).length >= 12) break;
+      }
+    } catch { /* Drive indisponível: segue com o banco */ }
+    const fresh = (list: DriveItem[]) => list.filter((f) => isImage(f) && !byDrive.has(f.id) && !tooBig(f));
+    const seen = new Set<string>();
+    const pick = [...fresh(named), ...spreadOf(fresh(all), 6)].filter((f) => !seen.has(f.id) && seen.add(f.id)).slice(0, maxLook - cands.length);
+    if (!pick.length && all.some((f) => isImage(f) && tooBig(f)) && !bankPhotos.length) driveNote = "As fotos da pasta do Drive passam de 10 MB (limite do conector). Suba as fotos no Banco de imagens.";
+    for (const [i, f] of pick.entries()) {
+      onStep?.(`Baixando foto ${i + 1} de ${pick.length} do Drive…`);
+      try { const file = await downloadImage(p.mcp, f); const prev = await preview(file); if (prev) cands.push({ from: "drive", f, file, prev }); }
+      catch (e) { await logDriveError(p, k.client.id, f, e); }
+    }
+  }
+  if (!cands.length) return { ...none, note: driveNote ? `(${driveNote})` : "" };
 
-  onStep?.("Claude escolhendo as fotos que combinam com o post…");
+  onStep?.(`Claude olhando ${cands.length} foto(s) e escolhendo as que combinam com o post…`);
   const r = (await p.sample.json(
-    `Você é diretor de arte da agência. Escolha, entre as ${got.length} fotos anexadas (numeradas de 1 a ${got.length}, na ordem), as que melhor servem a este post do cliente ${k.client.name}.\n` +
+    `Você é diretor de arte da agência. Escolha, entre as ${cands.length} fotos anexadas (numeradas de 1 a ${cands.length}, na ordem), as que melhor servem a este post do cliente ${k.client.name}.\n` +
     `Post: ${JSON.stringify(post)}\nPedido da equipe: ${text || "(nenhum — escolha as fotos mais fortes para o tema)"}\n` +
     `Critérios: relação com o tema, qualidade (foco, luz, composição), espaço para texto, pessoas/ambiente do próprio cliente. Escolha no máximo ${max}; pode escolher nenhuma se nada servir.\n` +
-    `Descreva TODAS as fotos (servem para o banco de imagens).\n` +
+    `Descreva TODAS as fotos (a descrição fica salva no banco de imagens para os próximos posts).\n` +
     `Responda só com JSON: {"photos":[{"n": number, "description": string, "tags": string[], "fits": boolean, "why": string}]}`,
-    { modelTier: "default", images: got.map((x) => x.prev) })) as { photos?: { n: number; description?: string; tags?: string[]; fits?: boolean; why?: string }[] };
+    { modelTier: "default", images: cands.map((x) => x.prev) })) as { photos?: { n: number; description?: string; tags?: string[]; fits?: boolean; why?: string }[] };
   const photos = Array.isArray(r?.photos) ? r.photos : [];
-  const chosen = photos.filter((x) => x.fits && got[x.n - 1]).slice(0, max);
 
-  const added: ClientFile[] = [];
-  for (const [i, c] of chosen.entries()) {
-    const g = got[c.n - 1];
-    onStep?.(`Importando foto escolhida ${i + 1} de ${chosen.length}…`);
-    try {
-      added.push(await importDownloaded(p, k.client, g.f, g.file, {
-        aiDescription: c.description?.slice(0, 500), aiTags: (c.tags ?? []).slice(0, 12).map((t) => String(t).toLowerCase()), aiStatus: "DONE",
-        tags: kws, folder: undefined,
-      }));
-    } catch (e) { const m = assetErrorMessage(e, `"${g.f.title}"`); if (m) throw new Error(m); }
+  // Toda foto do banco que o Claude viu ganha descrição (enriquece o banco para os próximos designs)
+  const updated = new Map<string, ClientFile>();
+  for (const ph of photos) {
+    const c = cands[ph.n - 1];
+    if (c?.from !== "bank" || !ph.description) continue;
+    const patch = { aiDescription: ph.description.slice(0, 500), aiTags: (ph.tags ?? []).slice(0, 12).map((t) => String(t).toLowerCase()), aiStatus: "DONE" as const };
+    await p.db!.doc(`clients/${k.client.id}/files/${c.file.id}`).update(patch).catch(() => {});
+    updated.set(c.file.id, { ...c.file, ...patch });
   }
-  if (!added.length) return { ...none, note: bankPhotos.length ? "" : "(O Claude não achou fotos adequadas no Drive para este post.)" };
+  const chosen: ClientFile[] = [];
+  let imported = 0;
+  for (const ph of photos.filter((x) => x.fits).slice(0, max)) {
+    const c = cands[ph.n - 1];
+    if (!c) continue;
+    if (c.from === "bank") { chosen.push(updated.get(c.file.id) ?? c.file); continue; }
+    onStep?.(`Importando do Drive: ${c.f.title}…`);
+    try {
+      chosen.push(await importDownloaded(p, k.client, c.f, c.file, { aiDescription: ph.description?.slice(0, 500), aiTags: (ph.tags ?? []).slice(0, 12).map((t) => String(t).toLowerCase()), aiStatus: "DONE", tags: kws }));
+      imported++;
+    } catch (e) { const m = assetErrorMessage(e, `"${c.f.title}"`); if (m) throw new Error(m); }
+  }
+  const files = k.files.map((f) => updated.get(f.id) ?? f);
+  const knowledge = { ...k, files: [...chosen.filter((f) => !files.some((x) => x.id === f.id)), ...files] };
+  if (!chosen.length) return { knowledge, note: "", imported: 0 };
   return {
-    knowledge: { ...k, files: [...added, ...k.files] },
-    note: `FOTOS DO CLIENTE PARA ESTE POST (escolhidas no Drive): use com protagonismo — ${added.map((f) => `${f.id} (${f.aiDescription ?? f.title})`).join("; ")}.`,
-    imported: added.length,
+    knowledge,
+    note: `FOTOS DO CLIENTE ESCOLHIDAS PARA ESTE POST: use com protagonismo (ao menos uma em destaque) — ${chosen.map((f) => `${f.id} (${f.aiDescription ?? f.title})`).join("; ")}.`,
+    imported,
   };
 }

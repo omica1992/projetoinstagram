@@ -208,6 +208,13 @@ button.chip { border: 1px solid var(--line); cursor: pointer; padding: 4px 10px;
 .stepper li.step-done { color: var(--accent); border-color: transparent; }
 .stepper li.step-done::before { content: "✓ "; }
 .stepper li.step-on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.jobs { position: relative; margin-left: auto; }
+.jobs-btn { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: .8rem; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.jobs-on { border-color: var(--accent); color: var(--accent); }
+.jobs-dot { background: var(--accent); color: var(--accent-fg); border-radius: 999px; padding: 0 6px; font-size: .7rem; }
+.jobs-panel { position: absolute; right: 0; top: calc(100% + 6px); width: min(360px, 90vw); max-height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); padding: 10px; z-index: 50; display: flex; flex-direction: column; gap: 8px; }
+.job { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.jobs-btn .spinner { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
 .design-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x mandatory; }
 .strip-item { flex: 0 0 auto; width: 96px; display: flex; flex-direction: column; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; scroll-snap-align: start; text-align: left; color: var(--fg); font: inherit; }
 .strip-item:disabled { cursor: default; }
