@@ -7,6 +7,7 @@ export type UserApi = ClaudeCapabilityMap["user"];
 export type SampleFn = ClaudeCapabilityMap["sample"];
 export type AssetsApi = ClaudeCapabilityMap["assets"];
 export type DownloadsApi = ClaudeCapabilityMap["downloads"];
+export type McpApi = ClaudeCapabilityMap["mcp"];
 
 export interface Platform {
   db: Db | null;
@@ -14,6 +15,7 @@ export interface Platform {
   sample: SampleFn | null;
   assets: AssetsApi | null;
   downloads: DownloadsApi | null;
+  mcp: McpApi | null;
   userId: string | null;
   canWrite: boolean;
   canAdmin: boolean;
@@ -22,19 +24,20 @@ export interface Platform {
 
 export async function initPlatform(): Promise<Platform> {
   const c = (window as Window).claude;
-  if (!c?.use) return { db: null, user: null, sample: null, assets: null, downloads: null, userId: null, canWrite: false, canAdmin: false, isOwner: false };
-  const [db, user, sample, assets, downloads] = await Promise.all([
+  if (!c?.use) return { db: null, user: null, sample: null, assets: null, downloads: null, mcp: null, userId: null, canWrite: false, canAdmin: false, isOwner: false };
+  const [db, user, sample, assets, downloads, mcp] = await Promise.all([
     c.use("db").catch(() => null),
     c.use("user").catch(() => null),
     c.use("sample").catch(() => null),
     c.use("assets").catch(() => null),
     c.use("downloads").catch(() => null),
+    c.use("mcp").catch(() => null),
   ]);
   const userId = user ? await user.id().catch(() => null) : null;
   const canWrite = user ? (await user.can("data.write").catch(() => null)) ?? true : Boolean(db);
   const canAdmin = user ? await user.canEdit().catch(() => false) : false;
   const isOwner = user ? await user.isOwner().catch(() => false) : false;
-  return { db, user, sample, assets, downloads, userId, canWrite: Boolean(canWrite), canAdmin, isOwner };
+  return { db, user, sample, assets, downloads, mcp, userId, canWrite: Boolean(canWrite), canAdmin, isOwner };
 }
 
 /** Mensagens para os erros de chamada ao Claude (sample). */

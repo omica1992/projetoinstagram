@@ -19,7 +19,7 @@ export interface Brand {
 
 export interface Client {
   id: string; name: string; segment?: string; status: "ACTIVE" | "PAUSED" | "ARCHIVED"; contractedPostsPerMonth?: number | null;
-  profile?: Profile; brand?: Brand; imageFolders?: string[]; createdAt: string; updatedAt?: string;
+  profile?: Profile; brand?: Brand; imageFolders?: string[]; driveFolder?: { id: string; name: string; url: string } | null; createdAt: string; updatedAt?: string;
 }
 
 export type FileKind = "IMAGE" | "VIDEO" | "LOGO" | "GRAPHIC_ELEMENT" | "TEXTURE" | "ICON" | "FRAME" | "TEMPLATE" | "FONT" | "APPROVED_DESIGN" | "REJECTED_DESIGN" | "DOCUMENT" | "BRAND_MANUAL";
@@ -29,7 +29,9 @@ export interface ClientFile {
   aiStatus: "PENDING" | "DONE" | "ERROR" | "SKIPPED"; favorite?: boolean; folder?: string;
   summary?: string; keyFacts?: string[]; hasText?: boolean;
   /** Fontes: família, peso e estilo lidos do arquivo (editáveis). */
-  fontFamily?: string; fontWeight?: number; fontStyle?: "normal" | "italic"; createdAt: string; createdBy?: string | null;
+  fontFamily?: string; fontWeight?: number; fontStyle?: "normal" | "italic";
+  /** Importada do Google Drive: o original em alta fica lá. */
+  driveFileId?: string; driveUrl?: string; createdAt: string; createdBy?: string | null;
 }
 export interface Reference {
   id: string; type: "IMAGE" | "VIDEO" | "POST_LINK" | "DESIGN" | "COPY" | "CAMPAIGN"; title: string; url?: string; fileUrl?: string; fileMime?: string;

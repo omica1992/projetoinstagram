@@ -95,5 +95,37 @@
   const user = { id: async () => "u-teste", isOwner: async () => true, canEdit: async () => true, can: async () => true, me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste" };
   window.__store = store;
   const downloads = { save: async (req) => { window.__downloads = (window.__downloads || []).concat([{ filename: req.filename, size: req.data.size ?? req.data.byteLength ?? req.data.length, type: req.data.type }]); return { ok: true }; } };
-  window.claude = { use: async (n) => ({ db, sample, assets, user, downloads }[n] ?? null) };
+  // Google Drive falso: pasta do cliente com subpasta e imagens
+  const png = () => { const c = document.createElement("canvas"); c.width = 1600; c.height = 1200; const x = c.getContext("2d"); x.fillStyle = "#" + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0"); x.fillRect(0, 0, 1600, 1200); return c.toDataURL("image/png").split(",")[1]; };
+  const F = (id, title, parentId, mimeType, extra = {}) => ({ id, title, parentId, mimeType, viewUrl: "https://drive.google.com/x/" + id, modifiedTime: "2026-11-01T10:00:00Z", ...extra });
+  const driveFiles = [
+    F("rootBeleg1234", "Beleg - Cliente", "raiz", "application/vnd.google-apps.folder"),
+    F("subFotos12345", "Fotos 2026", "rootBeleg1234", "application/vnd.google-apps.folder"),
+    F("img0000000001", "fachada.jpg", "rootBeleg1234", "image/jpeg", { fileSize: "3500000", fileExtension: "jpg" }),
+    F("img0000000002", "equipe reunião.png", "rootBeleg1234", "image/png", { fileSize: "5200000", fileExtension: "png" }),
+    F("img0000000003", "produto destaque.png", "subFotos12345", "image/png", { fileSize: "2100000", fileExtension: "png" }),
+    F("doc0000000001", "contrato.pdf", "rootBeleg1234", "application/pdf"),
+  ];
+  const anc = (f, id) => { let cur = f; while (cur) { if (cur.parentId === id) return true; cur = driveFiles.find((x) => x.id === cur.parentId); } return false; };
+  const mcp = {
+    callTool: async (server, tool, input) => {
+      window.__mcpCalls = (window.__mcpCalls || []).concat([{ tool, input }]);
+      if (server !== "Google Drive") throw { code: "server_not_connected", message: "x" };
+      await new Promise((r) => setTimeout(r, 30));
+      if (tool === "search_files") {
+        const qy = input.query; let list = driveFiles.filter((f) => f.id !== "raiz");
+        const par = qy.match(/parentId = '([^']+)'/); if (par) list = list.filter((f) => f.parentId === par[1]);
+        const an = qy.match(/'([^']+)' in ancestors/); if (an) list = list.filter((f) => anc(f, an[1]));
+        if (/mimeType = 'application\/vnd.google-apps.folder' and/.test(qy) && !/ or /.test(qy)) list = list.filter((f) => f.mimeType.includes("folder"));
+        if (/or mimeType contains 'image\/'/.test(qy)) list = list.filter((f) => f.mimeType.includes("folder") || f.mimeType.startsWith("image/"));
+        else if (/mimeType contains 'image\/'/.test(qy)) list = list.filter((f) => f.mimeType.startsWith("image/"));
+        for (const m of qy.matchAll(/title contains '([^']+)'/g)) list = list.filter((f) => f.title.toLowerCase().includes(m[1].toLowerCase()));
+        return { content: [], payload: { files: list } };
+      }
+      if (tool === "get_file_metadata") { const f = driveFiles.find((x) => x.id === input.fileId); if (!f) throw { code: "tool_error", message: "not found" }; return { content: [], payload: f }; }
+      if (tool === "download_file_content") { const f = driveFiles.find((x) => x.id === input.fileId); return { content: [{ type: "image", data: png(), mimeType: "image/png" }, { type: "text", text: JSON.stringify({ id: f.id, title: f.title, mimeType: f.mimeType, content: "(file sent separately)" }) }], payload: { id: f.id, title: f.title, mimeType: f.mimeType, content: "(file sent separately)" } }; }
+      throw { code: "not_in_manifest", message: tool };
+    },
+  };
+  window.claude = { use: async (n) => ({ db, sample, assets, user, downloads, mcp }[n] ?? null) };
 })();

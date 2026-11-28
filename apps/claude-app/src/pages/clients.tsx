@@ -1,4 +1,5 @@
 import { useApp } from "../app";
+import { DriveBrowser, DriveLink } from "./drive";
 import { readFontMeta, WEIGHT_NAMES, weightLabel, type FontMeta } from "../lib/fonts";
 import { fontFileMeta } from "../lib/design";
 import { analyzeImage, extractBrandFromManual, summarizeDocument, type ExtractedBrand } from "../lib/ai";
@@ -137,7 +138,7 @@ export function ClientDetail({ id }: { id: string }) {
           <h1>{client.name}</h1>
           <p className="muted">{client.segment || "Segmento não informado"} · base {completeness(client.profile)}% completa</p>
         </div>
-        <Button onClick={() => go("planejamento")}>Planejamentos</Button>
+        <div className="row wrap"><DriveLink client={client} /><Button onClick={() => go("planejamento")}>Planejamentos</Button></div>
       </div>
       <Tabs<Tab> value={tab} onChange={setTab} tabs={[
         { value: "base", label: "Base de conhecimento" },
@@ -757,6 +758,8 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
   return (
     <div className="stack">
       <StorageMeter />
+      {client.driveFolder && p.mcp && <DriveBrowser client={client} files={files} folders={folders} currentFolder={folder} />}
+      {!client.driveFolder && p.mcp && p.canWrite && <p className="small muted">Dica: vincule a pasta do cliente no Google Drive (botão no topo) para navegar e importar imagens de lá.</p>}
       <Card title="Enviar imagens e vídeos" sub="O Claude descreve cada imagem e gera tags de pessoas, produtos e ambientes, usadas na busca e na criação dos conteúdos.">
         {folder && <p className="small" style={{ marginBottom: 6 }}>Os arquivos vão para a pasta <strong>📁 {folder}</strong>.</p>}
         <Uploader client={client} kinds={[{ value: "IMAGE", label: "Imagem" }, { value: "VIDEO", label: "Vídeo" }]} accept="image/*,video/mp4,video/quicktime,video/webm" folder={folder || undefined} />
