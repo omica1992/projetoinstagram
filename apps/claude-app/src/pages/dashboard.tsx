@@ -1,4 +1,4 @@
-import { computeAlerts, DEFAULT_ALERT_OPTIONS, sortAlerts, type ClientSnapshot } from "@mibia/core/alerts";
+import { agencyAlerts } from "../lib/reminders";
 import { useApp } from "../app";
 import { Badge, Card, Empty, Loading } from "../ui/kit";
 
@@ -13,19 +13,7 @@ export function Dashboard() {
   const all = contents.data.filter((c) => c.status !== "ARCHIVED" && active.some((a) => a.id === c.clientId));
   const month = today.slice(0, 7);
 
-  const snapshots: ClientSnapshot[] = active.map((cl) => {
-    const mine = all.filter((c) => c.clientId === cl.id);
-    const published = mine.filter((c) => c.status === "DONE" && c.date && c.date <= today).map((c) => c.date!).sort();
-    return {
-      clientId: cl.id,
-      clientName: cl.name,
-      contractedPostsPerMonth: cl.contractedPostsPerMonth ?? null,
-      lastPublishedAt: published.length ? new Date(published[published.length - 1] + "T12:00:00") : null,
-      contents: mine.map((c) => ({ id: c.id, title: c.title, status: c.status, plannedDate: c.date ? new Date(c.date + "T12:00:00") : null, scheduled: c.status === "TO_SCHEDULE" || c.status === "DONE" })),
-      plans: plans.data.filter((p) => p.clientId === cl.id).map((p) => ({ year: p.year, month: p.month, status: p.status, contentCount: 0 })),
-    };
-  });
-  const alerts = sortAlerts(snapshots.flatMap((s) => computeAlerts(s, { now, ...DEFAULT_ALERT_OPTIONS })));
+  const alerts = agencyAlerts(clients.data, contents.data, plans.data, now);
   const names = new Map(active.map((c) => [c.id, c.name]));
   const late = all.filter((c) => c.date && c.date < today && ["COPY", "DESIGN", "VALIDATION", "APPROVED", "TO_SCHEDULE"].includes(c.status));
 

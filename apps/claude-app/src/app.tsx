@@ -1,4 +1,4 @@
-import { JobsMenu } from "./ui/jobs";
+import { NotificationCenter } from "./ui/notifications";
 import { CalendarPage } from "./pages/calendar";
 import { ICONS } from "./lib/icons";
 import { MIBIA_SYMBOL_COLOR, MIBIA_SYMBOL_WHITE } from "./lib/brand-assets";
@@ -139,7 +139,7 @@ export function App() {
         </aside>
         <div className="workspace">
           <div className="utilbar">
-            <JobsMenu go={go} />
+            <NotificationCenter go={go} />
           </div>
           <main className="main">
             {!p.canWrite && p.db && <Notice tone="info">Você tem acesso só de leitura. Peça ao responsável para compartilhar como Colaborador para editar.</Notice>}
