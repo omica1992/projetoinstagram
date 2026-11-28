@@ -10,7 +10,9 @@ import type { Content, ContentStatus, Copy } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, type ModalNav, Notice, toast } from "../ui/kit";
 import { FORMAT_CLASS } from "./plans";
-import { DesignStrip, DesignStudio } from "./design";
+import { DesignStrip, DesignStudio, DesignThumb } from "./design";
+import { useClientAssets } from "./calendar";
+import { ClientAvatar } from "../ui/avatar";
 import { bringDriveImages } from "./drive";
 import { runJob } from "../lib/jobs";
 import { useJobs } from "../ui/jobs";
@@ -49,17 +51,23 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
   const [formatFilter, setFormatFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
   const [open, setOpen] = useState<string | null>(openId ?? null);
+  // Visualização: quadro (kanban) ou galeria (todos os posts juntos, para validar as artes)
+  const [view, setView] = useState<"board" | "gallery">(() => { try { return localStorage.getItem("mibia.prodView") === "gallery" ? "gallery" : "board"; } catch { return "board"; } });
+  const chooseView = (v: "board" | "gallery") => { setView(v); try { localStorage.setItem("mibia.prodView", v); } catch { /* sem armazenamento */ } };
+  const [onlyArt, setOnlyArt] = useState(false);
   useEffect(() => { if (openId) setOpen(openId); }, [openId]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dragId, setDragId] = useState<string | null>(null);
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState("");
   const [archivedView, setArchivedView] = useState(false);
-  if (contents.loading) return <Loading stale={contents.stale} />;
-  if (archivedView) return <ArchivedView onBack={() => setArchivedView(false)} />;
   const today = new Date().toISOString().slice(0, 10);
   const cards = contents.data.filter((c) => KANBAN_COLUMNS.some((k) => k.status === c.status) && (!clientFilter || c.clientId === clientFilter)
     && (!formatFilter || c.format === formatFilter) && (!stageFilter || c.status === stageFilter));
+  const gallery = cards.filter((c) => !onlyArt || c.designs?.length).sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9") || a.title.localeCompare(b.title));
+  const { files: clientFiles, tick: filesTick } = useClientAssets(view === "gallery" ? gallery.filter((c) => c.designs?.length).map((c) => c.clientId) : []);
+  if (contents.loading) return <Loading stale={contents.stale} />;
+  if (archivedView) return <ArchivedView onBack={() => setArchivedView(false)} />;
   const columns = stageFilter ? KANBAN_COLUMNS.filter((k) => k.status === stageFilter) : KANBAN_COLUMNS;
   const filtering = Boolean(clientFilter || formatFilter || stageFilter);
   const clientName = (id: string) => clients.data.find((c) => c.id === id)?.name ?? "—";
@@ -164,14 +172,19 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
 
   const openCard = cards.find((c) => c.id === open) ?? contents.data.find((c) => c.id === open);
   // Navegação ‹ › na ordem em que os cards aparecem (colunas da esquerda para a direita, por data)
-  const order = KANBAN_COLUMNS.flatMap((col) => cards.filter((c) => c.status === col.status).sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9")));
+  const order = view === "gallery" ? gallery : KANBAN_COLUMNS.flatMap((col) => cards.filter((c) => c.status === col.status).sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9")));
   const at = openCard ? order.findIndex((c) => c.id === openCard.id) : -1;
   const cardNav = at < 0 ? undefined : { onPrev: at > 0 ? () => setOpen(order[at - 1].id) : null, onNext: at < order.length - 1 ? () => setOpen(order[at + 1].id) : null, label: `${at + 1} de ${order.length}` };
   return (
     <div className="stack">
       <div className="page-head">
-        <div><h1>Produção</h1><p className="muted">Arraste os cards entre as colunas. Conteúdo aprovado que for editado volta para Validação.</p></div>
+        <div><h1>Produção</h1><p className="muted">{view === "board" ? "Arraste os cards entre as colunas. Conteúdo aprovado que for editado volta para Validação." : "Todos os posts juntos, com a arte, para validar de uma vez. Clique para abrir e use ‹ › para passar."}</p></div>
         <div className="row wrap">
+        <div className="seg" role="group" aria-label="Visualização">
+          <button className={cx("seg-btn", view === "board" && "seg-on")} aria-pressed={view === "board"} onClick={() => chooseView("board")}>Quadro</button>
+          <button className={cx("seg-btn", view === "gallery" && "seg-on")} aria-pressed={view === "gallery"} onClick={() => chooseView("gallery")}>Galeria</button>
+        </div>
+        {view === "gallery" && <label className="row small gallery-only"><input type="checkbox" checked={onlyArt} onChange={(e) => setOnlyArt(e.target.checked)} /> Só com arte</label>}
         {p.canWrite && cards.length > 0 && (
           allSelected
             ? <Button small variant="ghost" onClick={() => setSelected(new Set())}>Desmarcar todos</Button>
@@ -214,7 +227,34 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
           </div>
         );
       })()}
-      {cards.length === 0 ? <Empty title={filtering ? "Nenhum card com esses filtros" : "Nenhum card na produção"}>{filtering ? "Ajuste ou limpe os filtros." : "Aprove um planejamento para os conteúdos aparecerem aqui."}</Empty> : (
+      {cards.length === 0 ? <Empty title={filtering ? "Nenhum card com esses filtros" : "Nenhum card na produção"}>{filtering ? "Ajuste ou limpe os filtros." : "Aprove um planejamento para os conteúdos aparecerem aqui."}</Empty> : view === "gallery" ? (
+        gallery.length === 0 ? <Empty title="Nenhum post com arte">Desmarque “Só com arte” ou gere os designs na etapa de Design.</Empty> : (
+          <div className="gallery">
+            {gallery.map((c) => {
+              const late = c.date && c.date < today && c.status !== "DONE";
+              const n = c.designs?.length ?? 0;
+              return (
+                <article key={c.id} className={cx("gcard", selected.has(c.id) && "kcard-sel")}>
+                  <button className="gcard-media" onClick={() => setOpen(c.id)} aria-label={`Abrir ${c.title}`}>
+                    {n ? <DesignThumb design={c.designs![0]} files={clientFiles[c.clientId] ?? []} redraw={filesTick} className="gcard-canvas" />
+                      : <span className={"gcard-ph " + FORMAT_CLASS[c.format]}><strong>{FORMAT_LABELS[c.format]}</strong><span className="tiny">sem arte ainda</span></span>}
+                    {n > 1 && <span className="gcard-count" title={`${n} peças`}>❐ {n}</span>}
+                    <span className={cx("calp-stage gcard-stage", `st-${c.status.toLowerCase()}`)}>{KANBAN_COLUMNS.find((k) => k.status === c.status)?.label}</span>
+                  </button>
+                  <div className="gcard-body">
+                    <div className="row between">
+                      <span className="row gcard-meta"><ClientAvatar client={clients.data.find((x) => x.id === c.clientId)} size={18} /><span className={"fmt " + FORMAT_CLASS[c.format]}>{FORMAT_LABELS[c.format]}</span></span>
+                      {p.canWrite && <input type="checkbox" aria-label={"Selecionar " + c.title} checked={selected.has(c.id)} onChange={() => { const s = new Set(selected); s.has(c.id) ? s.delete(c.id) : s.add(c.id); setSelected(s); }} />}
+                    </div>
+                    <button className="kcard-title" onClick={() => setOpen(c.id)}>{c.title}</button>
+                    <span className={cx("tiny", late ? "text-bad" : "muted")}>{fmtDate(c.date)} · {clientName(c.clientId)}{late ? " · atrasado" : ""}</span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )
+      ) : (
         <div className={cx("board", stageFilter && "board-single")}>
           {columns.map((col) => {
             const list = cards.filter((c) => c.status === col.status).sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9"));

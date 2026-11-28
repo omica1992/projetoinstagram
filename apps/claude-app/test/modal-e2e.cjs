@@ -64,6 +64,17 @@ const B = "http://localhost:8090/harness.html";
     await page.keyboard.press("ArrowRight");
     await d2.waitFor();
     step("setas ‹ › (e do teclado) navegam entre os posts, perguntando antes de perder edições");
+    await page.click("button[aria-label='Fechar']");
+    await page.click("button[aria-pressed]:has-text('Galeria')");
+    if ((await page.locator(".gcard").count()) !== 2) throw new Error("galeria deveria mostrar 2 posts");
+    const first = await page.locator(".gcard .kcard-title").first().innerText();
+    if (first !== "Post teste") throw new Error("galeria em ordem de data: " + first);
+    await page.locator(".gcard-media").nth(1).click();
+    await page.getByRole("dialog", { name: "Segundo post" }).waitFor();
+    await page.getByText("2 de 2").waitFor();
+    await page.click("button[aria-label='Fechar']");
+    await page.reload(); await page.getByText("Painel da operação").waitFor().catch(() => {});
+    step("galeria: todos os posts juntos, em ordem de data, abrindo com navegação");
     if (errors.length) throw new Error(errors.join("\n"));
     step("sem erros de JavaScript");
   } catch (e) { console.log("✗", e.message); process.exitCode = 1; }
