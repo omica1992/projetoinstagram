@@ -533,7 +533,13 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
   );
 }
 
-function FileCard({ client, file, contain, onAnalyze }: { client: Client; file: ClientFile; contain?: boolean; onAnalyze?: () => void }) {
+async function deleteFile(p: ReturnType<typeof useApp>["p"], client: Client, file: ClientFile) {
+  await p.db!.doc(`clients/${client.id}/files/${file.id}`).delete();
+  if (file.kind === "DOCUMENT") await p.db!.doc(`clients/${client.id}/texts/${file.id}`).delete().catch(() => {});
+  if (file.assetId) await p.assets?.delete(file.assetId).catch(() => {});
+}
+
+function FileCard({ client, file, contain, onAnalyze, selected, onToggle }: { client: Client; file: ClientFile; contain?: boolean; onAnalyze?: () => void; selected?: boolean; onToggle?: () => void }) {
   const { p } = useApp();
   const ref = p.db!.doc(`clients/${client.id}/files/${file.id}`);
   const isImg = file.mimeType.startsWith("image/");
@@ -542,9 +548,7 @@ function FileCard({ client, file, contain, onAnalyze }: { client: Client; file: 
   const [tags, setTags] = useState((file.tags ?? []).join(", "));
   async function remove() {
     try {
-      await ref.delete();
-      if (file.kind === "DOCUMENT") await p.db!.doc(`clients/${client.id}/texts/${file.id}`).delete().catch(() => {});
-      await p.assets?.delete(file.assetId).catch(() => {});
+      await deleteFile(p, client, file);
       await audit(p.db, p.userId, "file.delete", "File", `Arquivo "${file.title}" excluído`, { clientId: client.id, entityId: file.id });
     } catch (e) { toast.err(dbErrorMessage(e)); }
   }
@@ -552,7 +556,8 @@ function FileCard({ client, file, contain, onAnalyze }: { client: Client; file: 
     try { await ref.update({ title: title.trim() || file.title, tags: toList(tags).map((t) => t.toLowerCase()) }); setEditing(false); } catch (e) { toast.err(dbErrorMessage(e)); }
   }
   return (
-    <div className="file-card">
+    <div className={"file-card" + (selected ? " file-card-sel" : "")}>
+      {onToggle && <label className="file-check" title="Selecionar"><input type="checkbox" aria-label={`Selecionar ${file.title}`} checked={Boolean(selected)} onChange={onToggle} /></label>}
       <a href={file.url} target="_blank" rel="noreferrer" className={"thumb" + (contain ? " thumb-contain" : "")}>
         {isImg ? <img src={file.url} alt={file.aiDescription || file.title} loading="lazy" /> : <span className="thumb-icon">{file.mimeType.includes("pdf") ? "PDF" : file.kind === "FONT" ? "Aa" : "ARQ"}</span>}
         {file.aiStatus === "PENDING" && isImg && <span className="thumb-badge"><Badge tone="info">Sem análise</Badge></span>}
@@ -599,6 +604,36 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
   const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
   const shown = files.filter((f) => (!onlyFav || f.favorite) && words.every((w) => [f.title, f.aiDescription ?? "", ...(f.tags ?? []), ...(f.aiTags ?? [])].some((s) => s.toLowerCase().includes(w))));
   const pending = files.filter((f) => f.aiStatus === "PENDING" && ANALYZABLE.includes(f.mimeType));
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkTags, setBulkTags] = useState("");
+  const [bulkBusy, setBulkBusy] = useState<string | null>(null);
+  const sel = files.filter((f) => selected.has(f.id));
+  const allShownSelected = shown.length > 0 && shown.every((f) => selected.has(f.id));
+  const toggle = (id: string) => { const n = new Set(selected); n.has(id) ? n.delete(id) : n.add(id); setSelected(n); };
+
+  /** Aplica uma alteração a cada imagem selecionada. */
+  async function bulk(kind: string, label: string, fn: (f: ClientFile) => Promise<void>) {
+    setBulkBusy(kind);
+    let ok = 0;
+    for (const f of sel) { try { await fn(f); ok++; } catch (e) { toast.err(`${f.title}: ${dbErrorMessage(e)}`); } }
+    await audit(p.db, p.userId, `file.bulk.${kind}`, "File", `${label}: ${ok} arquivo(s) de "${client.name}"`, { clientId: client.id });
+    toast.ok(`${label}: ${ok} arquivo(s).`);
+    setBulkBusy(null);
+    return ok;
+  }
+  const fileRef = (f: ClientFile) => p.db!.doc(`clients/${client.id}/files/${f.id}`);
+  async function addTags() {
+    const add = toList(bulkTags).map((t) => t.toLowerCase());
+    if (!add.length) return toast.err("Escreva as tags separadas por vírgula.");
+    await bulk("tag", `Tags adicionadas (${add.join(", ")})`, (f) => fileRef(f).update({ tags: Array.from(new Set([...(f.tags ?? []), ...add])) }));
+    setBulkTags("");
+  }
+  async function removeTags() {
+    const rm = toList(bulkTags).map((t) => t.toLowerCase());
+    if (!rm.length) return toast.err("Escreva as tags a remover.");
+    await bulk("untag", `Tags removidas (${rm.join(", ")})`, (f) => fileRef(f).update({ tags: (f.tags ?? []).filter((t) => !rm.includes(t)), aiTags: (f.aiTags ?? []).filter((t) => !rm.includes(t.toLowerCase())) }));
+    setBulkTags("");
+  }
 
   async function analyze(list: ClientFile[]) {
     if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
@@ -627,8 +662,38 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
         <label className="check"><input type="checkbox" checked={onlyFav} onChange={(e) => setOnlyFav(e.target.checked)} /> Só favoritas</label>
         {p.canWrite && pending.length > 0 && <Button variant="primary" busy={Boolean(running)} onClick={() => analyze(pending)}>{running ?? `Analisar ${pending.length} com Claude`}</Button>}
       </div>
+      {p.canWrite && shown.length > 0 && (
+        <div className="row wrap small">
+          <label className="check"><input type="checkbox" aria-label="Selecionar todas as imagens" checked={allShownSelected} onChange={() => setSelected(allShownSelected ? new Set([...selected].filter((id) => !shown.some((f) => f.id === id))) : new Set([...selected, ...shown.map((f) => f.id)]))} /> {allShownSelected ? "Desmarcar todas" : `Selecionar todas${q || onlyFav ? " as encontradas" : ""} (${shown.length})`}</label>
+          {sel.length > 0 && <span className="muted">{sel.length} selecionada(s)</span>}
+        </div>
+      )}
+      {p.canWrite && sel.length > 0 && (
+        <div className="bulkbar" role="toolbar" aria-label="Ações para as imagens selecionadas">
+          <strong>{sel.length} selecionada(s)</strong>
+          <span className="row" style={{ gap: 6 }}>
+            <input className="input input-narrow" aria-label="Tags para as selecionadas" placeholder="tags: equipe, produto" value={bulkTags} onChange={(e) => setBulkTags(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void addTags()} />
+            <Button small variant="primary" busy={bulkBusy === "tag"} disabled={Boolean(bulkBusy)} onClick={addTags}>Etiquetar</Button>
+            <Button small busy={bulkBusy === "untag"} disabled={Boolean(bulkBusy)} onClick={removeTags}>Remover tags</Button>
+          </span>
+          <Button small disabled={Boolean(bulkBusy)} onClick={() => bulk("fav", "Favoritadas", (f) => fileRef(f).update({ favorite: true }))}>★ Favoritar</Button>
+          <Button small variant="ghost" disabled={Boolean(bulkBusy)} onClick={() => bulk("unfav", "Desfavoritadas", (f) => fileRef(f).update({ favorite: false }))}>Tirar dos favoritos</Button>
+          {p.sample && sel.some((f) => ANALYZABLE.includes(f.mimeType)) && <Button small busy={Boolean(running)} disabled={Boolean(bulkBusy) || Boolean(running)} onClick={() => analyze(sel.filter((f) => ANALYZABLE.includes(f.mimeType)))}>{running ?? "Analisar com Claude"}</Button>}
+          <select className="input input-narrow" aria-label="Mover para" value="" disabled={Boolean(bulkBusy)} onChange={async (e) => {
+            const kind = e.target.value as FileKind; if (!kind) return;
+            const label = [{ value: "IMAGE", label: "Banco de imagens" }, ...VISUAL_KINDS].find((k) => k.value === kind)?.label ?? kind;
+            await bulk("kind", `Movidas para ${label}`, (f) => fileRef(f).update({ kind })); setSelected(new Set());
+          }}>
+            <option value="">Mover para…</option>
+            <option value="IMAGE">Banco de imagens</option>
+            {VISUAL_KINDS.map((k) => <option key={k.value} value={k.value}>Identidade visual › {k.label}</option>)}
+          </select>
+          <ConfirmButton small variant="danger" label="Excluir" question={`Excluir ${sel.length} arquivo(s)? Não dá para desfazer.`} confirmLabel="Excluir" onConfirm={async () => { await bulk("delete", "Excluídas", (f) => deleteFile(p, client, f)); setSelected(new Set()); }} />
+          <Button small variant="ghost" onClick={() => setSelected(new Set())}>Limpar seleção</Button>
+        </div>
+      )}
       {shown.length === 0 ? <Empty title={files.length ? "Nada encontrado" : "Nenhuma imagem ainda"}>{files.length ? "Tente outras palavras." : "Envie fotos de produtos, equipe, ambientes e bastidores."}</Empty> : (
-        <div className="gallery">{shown.map((f) => <FileCard key={f.id} client={client} file={f} onAnalyze={() => analyze([f])} />)}</div>
+        <div className="gallery">{shown.map((f) => <FileCard key={f.id} client={client} file={f} onAnalyze={() => analyze([f])} selected={selected.has(f.id)} onToggle={p.canWrite ? () => toggle(f.id) : undefined} />)}</div>
       )}
     </div>
   );
