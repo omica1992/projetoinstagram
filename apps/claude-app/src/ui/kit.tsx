@@ -63,21 +63,41 @@ export function Notice({ tone = "info", children }: { tone?: "info" | "bad" | "g
   return <div className={cx("notice", `notice-${tone}`)} role={tone === "bad" ? "alert" : "status"}>{children}</div>;
 }
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+/**
+ * Janela sobre a página. Clicar fora NÃO fecha (evita perder o que foi digitado).
+ * Com `dirty`, fechar (✕ ou Esc) pergunta antes de descartar as alterações.
+ */
+export function Modal({ title, onClose, children, wide, dirty }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean; dirty?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [asking, setAsking] = useState(false);
+  const dirtyRef = useRef(dirty); dirtyRef.current = dirty;
+  const tryClose = () => { if (dirtyRef.current) setAsking(true); else onClose(); };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const t = e.target as HTMLElement | null;
+      if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && dirtyRef.current) return; // Esc dentro de um campo não fecha
+      tryClose();
+    };
     window.addEventListener("keydown", onKey);
     ref.current?.focus();
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop">
       <div className={cx("modal", wide && "modal-wide")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
         <header className="modal-head">
           <h2>{title}</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Fechar">✕</button>
+          {dirty && <span className="unsaved-dot" title="Há alterações não salvas">Não salvo</span>}
+          <button className="icon-btn" onClick={tryClose} aria-label="Fechar">✕</button>
         </header>
+        {asking && (
+          <div className="modal-ask" role="alertdialog" aria-label="Alterações não salvas">
+            <span className="small"><strong>Há alterações não salvas.</strong> Fechar mesmo assim e perder o que foi editado?</span>
+            <Button small variant="danger" onClick={() => { setAsking(false); onClose(); }}>Descartar e fechar</Button>
+            <Button small variant="primary" onClick={() => setAsking(false)}>Continuar editando</Button>
+          </div>
+        )}
         <div className="modal-body">{children}</div>
       </div>
     </div>

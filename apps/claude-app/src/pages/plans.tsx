@@ -208,13 +208,117 @@ function NewPlanModal({ onClose }: { onClose: () => void }) {
 
 // ───────────────────────── Detalhe ─────────────────────────
 
+type PlanView = "mes" | "lista" | "feed" | "datas" | "chat";
+const PLAN_VIEWS: PlanView[] = ["mes", "lista", "feed", "datas", "chat"];
+
+/** Faixa de resumo: números do mês e a configuração, numa linha só. */
+function PlanSummary({ plan, items, editable, editingConfig, setEditingConfig }: { plan: Plan; items: Content[]; editable: boolean; editingConfig: boolean; setEditingConfig: (v: boolean) => void }) {
+  const byFormat = plan.config.formats.map((f) => [f, items.filter((c) => c.format === f).length] as const);
+  const funnel = (["TOP", "MIDDLE", "BOTTOM"] as const).map((f) => items.filter((c) => c.funnelStage === f).length);
+  const inProd = items.filter((c) => c.status !== "IDEA").length;
+  const score = plan.strategy?.review?.score;
+  return (
+    <section className="card plan-summary">
+      <div className="plan-stats">
+        <div className="plan-stat"><span className="plan-stat-n">{items.length}<small>/{plan.config.frequency}</small></span><span className="tiny muted">pautas</span></div>
+        <div className="plan-stat"><span className="row wrap gap-xs">{byFormat.map(([f, n]) => <span key={f} className={"fmt " + FORMAT_CLASS[f]}>{FORMAT_LABELS[f]} {n}</span>)}</span><span className="tiny muted">formatos</span></div>
+        <div className="plan-stat"><span className="funnel-bar" aria-label={`Funil: topo ${funnel[0]}, meio ${funnel[1]}, fundo ${funnel[2]}`}>
+          {funnel.map((n, i) => n ? <span key={i} className={`fb fb-${i}`} style={{ flex: n }}>{n}</span> : null)}
+        </span><span className="tiny muted">topo · meio · fundo</span></div>
+        <div className="plan-stat"><span className="plan-stat-n">{inProd}</span><span className="tiny muted">na produção</span></div>
+        {score != null && <div className="plan-stat"><span className={cx("plan-stat-n", score >= 8 ? "text-good" : score < 6 ? "text-bad" : "")}>{score}<small>/10</small></span><span className="tiny muted">revisão do Claude</span></div>}
+      </div>
+      <div className="plan-config">
+        {editingConfig ? <ConfigEditor plan={plan} onDone={() => setEditingConfig(false)} /> : (
+          <>
+            <p className="small muted grow-min"><strong className="label-inline">Configuração</strong> {plan.config.frequency} publicações · funil {plan.config.funnel.top}/{plan.config.funnel.middle}/{plan.config.funnel.bottom} · {plan.config.weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ")}{plan.config.flexibleDates ? " (datas flexíveis)" : ""}</p>
+            {editable && <Button small variant="ghost" onClick={() => setEditingConfig(true)}>Editar configuração</Button>}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Estratégia em leitura corrida: foco, objetivos e pilares em blocos que se ajustam ao conteúdo; revisão em destaque. */
+function StrategyPanel({ strategy: s, items, onPick }: { strategy: NonNullable<Plan["strategy"]>; items: Content[]; onPick: (id: string) => void }) {
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("mibia.strategyOpen") !== "0"; } catch { return true; } });
+  const toggle = () => { const n = !open; setOpen(n); try { localStorage.setItem("mibia.strategyOpen", n ? "1" : "0"); } catch { /* sem armazenamento */ } };
+  const r = s.review;
+  return (
+    <section className="card strategy">
+      <button className="strategy-head" aria-expanded={open} onClick={toggle}>
+        <span className="grow-min">
+          <span className="eyebrow">Estratégia do mês</span>
+          {s.positioningFocus && <strong className="strategy-focus">{s.positioningFocus}</strong>}
+        </span>
+        <span className="small muted nowrap">{open ? "Recolher ▲" : "Ver estratégia ▼"}</span>
+      </button>
+      {open && (
+        <div className="strategy-body">
+          {s.objectives?.length ? (
+            <div>
+              <p className="label">Objetivos</p>
+              <ol className="goal-list">{s.objectives.map((o, i) => <li key={i}><span className="goal-n">{i + 1}</span><span><strong>{o.goal}</strong><span className="tiny muted"> · medir por {o.metric}</span></span></li>)}</ol>
+            </div>
+          ) : null}
+          {s.pillars?.length ? (
+            <div>
+              <p className="label">Pilares de conteúdo</p>
+              <ul className="pillar-grid">{s.pillars.map((x, i) => <li key={i} className="pillar"><strong className="small">{x.name}</strong><span className="tiny muted">{x.description}</span></li>)}</ul>
+            </div>
+          ) : null}
+          {s.keyMessages?.length ? <div><p className="label">Mensagens-chave</p><ul className="chips">{s.keyMessages.map((m, i) => <li key={i} className="chip">{m}</li>)}</ul></div> : null}
+          {r && (
+            <div className="review-box">
+              <span className={cx("review-score", r.score >= 8 ? "good" : r.score < 6 ? "bad" : "")}>{r.score}<small>/10</small></span>
+              <div className="grow-min">
+                <p className="small"><strong>Revisão do Claude.</strong> {r.summary}</p>
+                {r.issues?.length ? <ul className="review-issues">{r.issues.map((i, n) => {
+                  const target = i.item >= 0 ? items[i.item] : undefined;
+                  return (
+                    <li key={n} className={cx("small", i.severity === "blocking" && "text-bad")}>
+                      {target ? <button className="link small" onClick={() => onPick(target.id)}>{target.title}</button> : i.item >= 0 ? `Pauta ${i.item + 1}` : "Geral"}: {i.problem}{i.fix ? <span className="muted"> — {i.fix}</span> : null}
+                    </li>
+                  );
+                })}</ul> : null}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Ao lado da prévia do feed: a ordem dos posts como aparecem no perfil + stories. */
+function FeedOrder({ items, onPick }: { items: Content[]; onPick: (id: string) => void }) {
+  const feed = items.filter((c) => IN_FEED.has(c.format) && c.date).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  const stories = items.filter((c) => c.format === "STORIES").sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
+  const row = (c: Content) => (
+    <li key={c.id}><button className="feed-row" onClick={() => onPick(c.id)}>
+      <span className="mono small muted">{c.date?.slice(8)}/{c.date?.slice(5, 7)}</span>
+      <span className={"fmt " + FORMAT_CLASS[c.format]}>{FORMAT_LABELS[c.format]}</span>
+      <span className="grow-min ellipsis small">{c.title}</span>
+      <span className="tiny muted">{STATUS_SHORT[c.status] ?? c.status}</span>
+    </button></li>
+  );
+  return (
+    <div className="stack-sm feed-order">
+      <p className="label">Ordem no perfil (mais recente primeiro)</p>
+      <ul className="plain-list">{feed.map(row)}</ul>
+      {stories.length > 0 && <><p className="label">Stories (fora do grid)</p><ul className="plain-list">{stories.map(row)}</ul></>}
+    </div>
+  );
+}
+
 export function PlanDetail({ id }: { id: string }) {
   const { p, plans, clients, contents, skills, go } = useApp();
   const plan = plans.data.find((x) => x.id === id);
   const client = clients.data.find((c) => c.id === plan?.clientId);
   const k = useKnowledge(plan?.clientId ?? null);
-  const [view, setView] = useState<"mes" | "lista">(() => { try { return localStorage.getItem("mibia.planView") === "lista" ? "lista" : "mes"; } catch { return "mes"; } });
-  const chooseView = (v: "mes" | "lista") => { setView(v); try { localStorage.setItem("mibia.planView", v); } catch { /* sem armazenamento local */ } };
+  const [view, setView] = useState<PlanView>(() => { try { const v = localStorage.getItem("mibia.planView") as PlanView; return PLAN_VIEWS.includes(v) ? v : "mes"; } catch { return "mes"; } });
+  const chooseView = (v: PlanView) => { setView(v); try { localStorage.setItem("mibia.planView", v); } catch { /* sem armazenamento local */ } };
   const [selected, setSelected] = useState<string | null>(null);
   const [progress, setProgress] = useState<PlanProgress | null>(null);
   const [editingConfig, setEditingConfig] = useState(false);
@@ -236,6 +340,8 @@ export function PlanDetail({ id }: { id: string }) {
   const editable = p.canWrite && plan.status !== "APPROVED";
   const st = PLAN_STATUS[plan.status];
   const generating = Boolean(progress);
+  const chatOn = editable && plan.status === "IN_REVIEW" && Boolean(p.sample) && Boolean(k.knowledge);
+  if (view === "chat" && !chatOn) setTimeout(() => setView("mes"));
 
   /** Data comemorativa → nova pauta criada pelo Claude (no dia da data; se ocupado, no dia livre mais próximo). */
   function addEvent(e: PlanEvent) {
@@ -320,63 +426,59 @@ export function PlanDetail({ id }: { id: string }) {
       {plan.generationError && !generating && <Notice tone="bad">A última geração falhou: {plan.generationError}</Notice>}
       {plan.status === "APPROVED" && <Notice tone="good">Aprovado em {fmtDateTime(plan.approvedAt)}. As pautas estão na Produção.</Notice>}
 
-      {plan.strategy && (
-        <Card title="Estratégia do mês" sub={plan.strategy.positioningFocus}>
-          <div className="grid-3 small">
-            <div><p className="label">Objetivos</p><ul className="list">{plan.strategy.objectives?.map((o, i) => <li key={i}><strong>{o.goal}</strong> — {o.metric}</li>)}</ul></div>
-            <div><p className="label">Pilares</p><ul className="list">{plan.strategy.pillars?.map((x, i) => <li key={i}><strong>{x.name}</strong> — {x.description}</li>)}</ul></div>
-            <div><p className="label">Revisão do Claude</p>{plan.strategy.review ? <p><strong>{plan.strategy.review.score}/10.</strong> {plan.strategy.review.summary}</p> : <p className="muted">—</p>}
-              {plan.strategy.review?.issues?.length ? <ul className="list">{plan.strategy.review.issues.map((i, n) => <li key={n} className={i.severity === "blocking" ? "text-bad" : ""}>{i.item >= 0 ? `Pauta ${i.item + 1}: ` : ""}{i.problem}</li>)}</ul> : null}
-            </div>
-          </div>
-        </Card>
-      )}
+      <PlanSummary plan={plan} items={items} editable={editable} editingConfig={editingConfig} setEditingConfig={setEditingConfig} />
+      {plan.strategy && <StrategyPanel strategy={plan.strategy} items={items} onPick={setSelected} />}
 
-      <div className="split">
-        <div className="stack grow-min">
-          <div className="row between wrap">
-            <div className="row"><button className={"pill" + (view === "mes" ? " pill-on" : "")} aria-pressed={view === "mes"} onClick={() => chooseView("mes")}>Calendário</button><button className={"pill" + (view === "lista" ? " pill-on" : "")} aria-pressed={view === "lista"} onClick={() => chooseView("lista")}>Lista</button></div>
-            <span className="small muted">{items.length} {items.length === 1 ? "pauta" : "pautas"} · {plan.events?.length ?? 0} {(plan.events?.length ?? 0) === 1 ? "data" : "datas"}</span>
-          </div>
-          {items.length === 0 && !generating ? (
-            <Empty title="Sem pautas ainda">{editable ? "Clique em “Gerar com Claude”. Ele lê a base do cliente, o histórico e as Skills e monta o calendário." : "Aguardando geração."}</Empty>
-          ) : view === "mes" ? (
-            <MonthGrid plan={plan} items={items} onPick={setSelected} files={designFiles(k.files)} redraw={fontsTick} />
-          ) : (
-<PlanList plan={plan} items={items} onPick={setSelected} />
-          )}
-          {editable && (
-            <Card title="Configuração do planejamento" actions={!editingConfig && <Button small onClick={() => setEditingConfig(true)}>Editar</Button>}>
-              {editingConfig ? <ConfigEditor plan={plan} onDone={() => setEditingConfig(false)} /> : (
-                <p className="small muted">{plan.config.frequency} publicações · {plan.config.formats.map((f) => FORMAT_LABELS[f]).join(", ")} · funil {plan.config.funnel.top}/{plan.config.funnel.middle}/{plan.config.funnel.bottom} · {plan.config.weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ")}{plan.config.flexibleDates ? " (datas flexíveis)" : ""}</p>
-              )}
-            </Card>
-          )}
-        </div>
-        <div className="side stack">
-          {items.length > 0 && (
-            <Card title="Prévia do feed" sub="Como fica o grid do Instagram">
-              <FeedPreview plan={plan} items={items} files={designFiles(k.files)} redraw={fontsTick} onPick={setSelected} canEdit={p.canWrite} />
-            </Card>
-          )}
-          {editable && plan.status === "IN_REVIEW" && p.sample && k.knowledge && <PlanChat plan={plan} items={ideas} knowledge={k.knowledge} />}
-          {(plan.events?.length ?? 0) > 0 && (
-            <Card title="Datas do mês" sub={p.canWrite && p.sample ? "Adicione uma data e o Claude cria a pauta" : undefined}>
-              <ul className="plain-list small event-list">{plan.events!.map((e, i) => {
-                const covered = items.some((c) => c.date === e.date);
-                const busyEv = jobsNow.some((j) => j.status === "running" && j.target === `${plan.id}:${e.date}:${e.title}`);
-                return (
-                  <li key={i} className="row between">
-                    <span><span className="mono muted">{e.date.slice(8)}/{e.date.slice(5, 7)}</span> {e.title}</span>
-                    {covered ? <span className="tiny text-good">✓ no planejamento</span>
-                      : p.canWrite && p.sample && k.knowledge && <Button small busy={busyEv} disabled={busyEv} onClick={() => addEvent(e)}>+ Adicionar</Button>}
-                  </li>
-                );
-              })}</ul>
-            </Card>
-          )}
+      <div className="plan-tabs">
+        <div className="tabs" role="tablist" aria-label="Visualização do planejamento">
+          {([
+            ["mes", "Calendário", items.length],
+            ["lista", "Lista", undefined],
+            ["feed", "Prévia do feed", undefined],
+            ["datas", "Datas do mês", plan.events?.length ?? 0],
+            ...(chatOn ? [["chat", "Ajustar com Claude", undefined]] : []),
+          ] as [PlanView, string, number | undefined][]).map(([v, l, n]) => (
+            <button key={v} role="tab" aria-selected={view === v} className={cx("tab", view === v && "tab-on")} onClick={() => chooseView(v)}>
+              {l}{n ? <span className="tab-count">{n}</span> : null}
+            </button>
+          ))}
         </div>
       </div>
+      {items.length === 0 && !generating && view !== "datas" && view !== "chat" ? (
+        <Empty title="Sem pautas ainda">{editable ? "Clique em “Gerar com Claude”. Ele lê a base do cliente, o histórico e as Skills e monta o calendário." : "Aguardando geração."}</Empty>
+      ) : view === "mes" ? (
+        <MonthGrid plan={plan} items={items} onPick={setSelected} files={designFiles(k.files)} redraw={fontsTick} />
+      ) : view === "lista" ? (
+        <PlanList plan={plan} items={items} onPick={setSelected} />
+      ) : view === "feed" ? (
+        <div className="feed-layout">
+          <FeedPreview plan={plan} items={items} files={designFiles(k.files)} redraw={fontsTick} onPick={setSelected} canEdit={p.canWrite} />
+          <FeedOrder items={items} onPick={setSelected} />
+        </div>
+      ) : view === "datas" ? (
+        (plan.events?.length ?? 0) === 0 ? <Empty title="Nenhuma data comemorativa">As datas aparecem aqui depois que o Claude gera o planejamento.</Empty> : (
+          <div className="stack-sm">
+            {p.canWrite && p.sample && <p className="small muted">Clique em “+ Adicionar” e o Claude cria uma pauta para a data (no dia ou no dia livre mais próximo).</p>}
+            <ul className="event-grid">{[...plan.events!].sort((a, b) => a.date.localeCompare(b.date)).map((e, i) => {
+              const covered = items.find((c) => c.date === e.date);
+              const busyEv = jobsNow.some((j) => j.status === "running" && j.target === `${plan.id}:${e.date}:${e.title}`);
+              return (
+                <li key={i} className={cx("event-card", covered && "event-covered")}>
+                  <span className="event-date"><strong>{e.date.slice(8)}</strong><span>{MONTH_LABELS[Number(e.date.slice(5, 7)) - 1]?.slice(0, 3)}</span></span>
+                  <div className="grow-min">
+                    <strong className="small">{e.title}</strong>
+                    {e.relevance && <p className="tiny muted">{e.relevance}</p>}
+                    {covered ? <button className="link tiny text-good" onClick={() => setSelected(covered.id)}>✓ {covered.title}</button>
+                      : p.canWrite && p.sample && k.knowledge ? <Button small busy={busyEv} disabled={busyEv} onClick={() => addEvent(e)}>+ Adicionar</Button> : <p className="tiny muted">Sem pauta nesse dia</p>}
+                  </div>
+                </li>
+              );
+            })}</ul>
+          </div>
+        )
+      ) : chatOn ? (
+        <PlanChat plan={plan} items={ideas} knowledge={k.knowledge!} />
+      ) : null}
       {deleting && plan && <DeletePlanDialog plan={plan} onClose={() => setDeleting(false)} onDeleted={() => go("planejamento")} />}
       {sel && k.knowledge && <ItemModal taken={items.filter((c) => c.id !== sel.id && c.date).map((c) => c.date!)} plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
     </div>
@@ -454,7 +556,7 @@ function MonthGrid({ plan, items, onPick, files, redraw }: { plan: Plan; items: 
             {d && items.filter((c) => c.date === iso(d)).map((c) => (
               <button key={c.id} className={"cal-item " + FORMAT_CLASS[c.format] + (c.designs?.length ? " cal-item-art" : "")} title={c.title} onClick={() => onPick(c.id)}>
                 {c.designs?.length ? <DesignThumb design={c.designs[0]} files={files} redraw={redraw} className="cal-thumb" /> : null}
-                <span className="cal-item-text">{FORMAT_LABELS[c.format]} · {c.title}</span>
+                <span className="cal-item-fmt">{FORMAT_LABELS[c.format]}</span><span className="cal-item-text">{c.title}</span>
               </button>
             ))}
           </div>
@@ -598,14 +700,14 @@ function ItemModal({ plan, content, knowledge, editable, onClose, taken }: { tak
       const next = { ...toItem(content), ...allowed } as PlanItem;
       await p.db!.doc(`contents/${content.id}`).update(clean(itemToContent(next, content, p.userId, "AI", `Claude reescreveu: ${fields.map((f) => FIELD_LABELS[f]).join(", ")}`)));
       toast.ok("Campos regenerados; o resto foi preservado.");
-      setFields([]);
+      setFields([]); setInstruction("");
     } catch (e) { toast.err(sampleErrorMessage(e)); } finally { setRegen(false); }
   }
   const area = (k: "hook" | "approach" | "centralMessage" | "cta" | "audience" | "rationale", label: string) => (
     <Field label={label} id={"it-" + k}><textarea id={"it-" + k} rows={2} className="input" disabled={!editable} value={item[k]} onChange={(e) => set(k, e.target.value)} /></Field>
   );
   return (
-    <Modal title={content.title} onClose={onClose} wide>
+    <Modal title={content.title} onClose={onClose} wide dirty={editable && (JSON.stringify(item) !== JSON.stringify(toItem(content)) || Boolean(instruction.trim()))}>
       <div className="split">
         <div className="stack grow-min">
           <div className="grid-2">

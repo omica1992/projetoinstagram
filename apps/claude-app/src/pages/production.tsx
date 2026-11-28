@@ -363,7 +363,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   );
   if (studio) return <DesignStudio content={c} knowledgeFor={knowledgeFor} onClose={() => setStudio(false)} />;
   return (
-    <Modal title={c.title} onClose={onClose} wide>
+    <Modal title={c.title} onClose={onClose} wide dirty={!ro && (JSON.stringify(copy) !== JSON.stringify(initialCopy()) || Boolean(comment.trim()) || Boolean(note.trim()) || Boolean(pubUrl.trim()))}>
       <div className="split">
         <div className="stack grow-min">
           <div className="row wrap">

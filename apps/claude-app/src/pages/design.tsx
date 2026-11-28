@@ -296,7 +296,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   );
 
   return (
-    <Modal title={`Design · ${c.title}`} onClose={sequence ? () => setSequence(false) : close} wide>
+    <Modal title={`Design · ${c.title}`} onClose={sequence ? () => setSequence(false) : close} wide dirty={!ro && !sequence && dirty}>
       {sequence && (
         <div className="stack">
           <div className="row between"><strong>{designs.length} peças em sequência</strong><Button small onClick={() => setSequence(false)}>Voltar a editar</Button></div>

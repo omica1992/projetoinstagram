@@ -103,6 +103,7 @@ const D = "/tmp/claude-0/e2e";
   step("regenerar só o gancho preserva o resto e registra versão");
   await click("button[aria-label='Fechar']");
 
+  await page.getByRole("tab", { name: "Ajustar com Claude" }).click();
   await click(".suggestion:has-text('Transforme um feed em carrossel')");
   await page.getByText(/Feito: atualizei/).waitFor();
   step("chat do planejamento aplicou a operação");

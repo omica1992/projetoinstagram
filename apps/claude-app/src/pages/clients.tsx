@@ -110,7 +110,7 @@ function NewClientModal({ onClose }: { onClose: () => void }) {
     }
   }
   return (
-    <Modal title="Novo cliente" onClose={onClose}>
+    <Modal title="Novo cliente" onClose={onClose} dirty={Boolean(form.name.trim() || form.segment.trim())}>
       <form onSubmit={save} className="stack">
         {error && <Notice tone="bad">{error}</Notice>}
         <Field label="Nome da empresa" id="nc-name"><input id="nc-name" className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus /></Field>
