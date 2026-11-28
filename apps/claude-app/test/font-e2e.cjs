@@ -24,7 +24,7 @@ const fs = require("fs");
   console.log("✓ arquivo que não é fonte recusado com mensagem clara");
   // Documento Word: só o texto é guardado (o claude.ai não aceita .docx)
   await page.click("button[role=tab]:has-text('Documentos')");
-  await page.locator("input[type=file]").setInputFiles({ name: "manual.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from("não é um docx de verdade") });
+  await page.locator(".uploader input[type=file]").setInputFiles({ name: "manual.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from("não é um docx de verdade") });
   await page.getByText(/não foi possível ler o texto deste Word/).waitFor();
   console.log("✓ Word ilegível: mensagem orienta exportar em PDF (sem tentar guardar o .docx)");
   console.log(errors.length ? "ERROS: " + errors.join(" | ") : "✓ sem erros de JavaScript");

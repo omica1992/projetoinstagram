@@ -1,0 +1,24 @@
+const { chromium } = require("playwright");
+(async () => {
+  const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1300, height: 900 } });
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+  const step = (m) => console.log("✓", m);
+  await page.goto("http://localhost:8090/harness.html"); await page.getByText("Painel da operação").waitFor();
+  const png = await page.evaluate(async () => { const db = await window.claude.use("db");
+    await db.doc("clients/c1").set({ name: "Beleg Gestão", status: "ACTIVE", profile: {}, brand: {}, createdAt: "2026-01-01" });
+    const c = document.createElement("canvas"); c.width = 800; c.height = 500; const x = c.getContext("2d"); x.fillStyle = "#c8902e"; x.fillRect(0, 0, 800, 500); return c.toDataURL("image/png").split(",")[1]; });
+  await page.evaluate(() => (location.hash = "clientes"));
+  await page.locator(".client-cell .avatar", { hasText: "BG" }).waitFor();
+  step("sem foto: iniciais em círculo ao lado do nome");
+  await page.evaluate(() => (location.hash = "cliente-c1"));
+  await page.locator("input[aria-label='Enviar foto de perfil do cliente']").setInputFiles({ name: "perfil.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await page.getByText("Foto de perfil atualizada.").waitFor();
+  await page.locator(".client-title .avatar img").waitFor();
+  const size = await page.evaluate(() => { const i = document.querySelector(".client-title .avatar img"); return [i.naturalWidth, i.naturalHeight]; });
+  if (size[0] !== 400 || size[1] !== 400) throw new Error("recorte quadrado: " + size);
+  await page.evaluate(() => (location.hash = "clientes"));
+  await page.locator(".client-cell .avatar img").waitFor();
+  step("foto enviada, recortada em quadrado e mostrada em círculo no cadastro e na lista");
+  console.log(errors.length ? "ERROS: " + errors.join(" | ") : "✓ sem erros de JavaScript");
+  await b.close();
+})().catch((e) => { console.error("✗", e.message.split("\n")[0]); process.exit(1); });

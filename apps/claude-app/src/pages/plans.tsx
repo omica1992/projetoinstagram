@@ -7,6 +7,7 @@ import { createEventItem, designFiles, FIELD_LABELS, freeDateNear, generatePlanW
 import { audit, clean, newId, now } from "../lib/data";
 import { useKnowledge } from "../lib/knowledge";
 import { DesignThumb } from "./design";
+import { ClientAvatar } from "../ui/avatar";
 import { loadBrandFonts } from "../lib/design";
 import { runJob } from "../lib/jobs";
 import { useJobs } from "../ui/jobs";
@@ -47,34 +48,53 @@ export function itemToContent(item: PlanItem, base: Partial<Content>, by: string
 export function PlansPage() {
   const { plans, clients, contents, go, p } = useApp();
   const [creating, setCreating] = useState(false);
-  const sorted = [...plans.data].sort((a, b) => b.year - a.year || b.month - a.month);
+  const [delPlan, setDelPlan] = useState<Plan | null>(null);
+  const [fClient, setFClient] = useState("");
+  const [fPeriod, setFPeriod] = useState("");
+  const [fStatus, setFStatus] = useState("");
+  const periods = Array.from(new Set(plans.data.map((pl) => `${pl.year}-${String(pl.month).padStart(2, "0")}`))).sort().reverse();
+  const sorted = [...plans.data]
+    .filter((pl) => (!fClient || pl.clientId === fClient) && (!fPeriod || `${pl.year}-${String(pl.month).padStart(2, "0")}` === fPeriod) && (!fStatus || pl.status === fStatus))
+    .sort((a, b) => b.year - a.year || b.month - a.month);
+  const filtering = Boolean(fClient || fPeriod || fStatus);
   return (
     <div className="stack">
       <div className="page-head">
         <div><h1>Planejamento de conteúdo</h1><p className="muted">Calendários mensais por cliente, gerados com o Claude e aprovados pela equipe.</p></div>
         {p.canWrite && <Button variant="primary" onClick={() => setCreating(true)} disabled={!clients.data.length}>Novo planejamento</Button>}
       </div>
-      {plans.loading ? <Loading stale={plans.stale} /> : sorted.length === 0 ? (
+      {plans.data.length > 0 && (
+        <div className="row wrap">
+          <select className="input input-narrow" aria-label="Filtrar cliente" value={fClient} onChange={(e) => setFClient(e.target.value)}><option value="">Todos os clientes</option>{clients.data.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
+          <select className="input input-narrow" aria-label="Filtrar período" value={fPeriod} onChange={(e) => setFPeriod(e.target.value)}><option value="">Todos os meses</option>{periods.map((x) => <option key={x} value={x}>{MONTH_LABELS[Number(x.slice(5)) - 1]} {x.slice(0, 4)}</option>)}</select>
+          <select className="input input-narrow" aria-label="Filtrar status" value={fStatus} onChange={(e) => setFStatus(e.target.value)}><option value="">Todos os status</option>{Object.entries(PLAN_STATUS).map(([v, st]) => <option key={v} value={v}>{st.label}</option>)}</select>
+          {filtering && <Button small variant="ghost" onClick={() => { setFClient(""); setFPeriod(""); setFStatus(""); }}>Limpar filtros</Button>}
+          <span className="small muted">{sorted.length} de {plans.data.length}</span>
+        </div>
+      )}
+      {plans.loading ? <Loading stale={plans.stale} /> : filtering && sorted.length === 0 ? <Empty title="Nenhum planejamento com esses filtros">Ajuste ou limpe os filtros.</Empty> : sorted.length === 0 ? (
         <Empty title="Nenhum planejamento ainda" action={p.canWrite && clients.data.length > 0 && <Button variant="primary" onClick={() => setCreating(true)}>Criar o primeiro</Button>}>
           {clients.data.length ? "Escolha um cliente e o mês; o Claude monta o calendário completo." : "Cadastre um cliente primeiro."}
         </Empty>
       ) : (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>Mês</th><th>Cliente</th><th>Status</th><th className="num">Pautas</th></tr></thead>
+            <thead><tr><th>Mês</th><th>Cliente</th><th>Status</th><th className="num">Pautas</th>{p.canWrite && <th></th>}</tr></thead>
             <tbody>
               {sorted.map((pl) => (
                 <tr key={pl.id} className="clickable" onClick={() => go("plano-" + pl.id)}>
                   <td><strong className="cap">{MONTH_LABELS[pl.month - 1]} {pl.year}</strong></td>
-                  <td>{clients.data.find((c) => c.id === pl.clientId)?.name ?? "—"}</td>
+                  <td><span className="client-cell"><ClientAvatar client={clients.data.find((c) => c.id === pl.clientId)} size={26} />{clients.data.find((c) => c.id === pl.clientId)?.name ?? "—"}</span></td>
                   <td><Badge tone={PLAN_STATUS[pl.status].tone}>{PLAN_STATUS[pl.status].label}</Badge></td>
                   <td className="num">{contents.data.filter((c) => c.planId === pl.id && c.status !== "ARCHIVED").length}</td>
+                  {p.canWrite && <td className="num"><Button small variant="ghost" onClick={(e) => { e.stopPropagation(); setDelPlan(pl); }}>Excluir</Button></td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+      {delPlan && <DeletePlanDialog plan={delPlan} onClose={() => setDelPlan(null)} onDeleted={() => setDelPlan(null)} />}
       {creating && <NewPlanModal onClose={() => setCreating(false)} />}
     </div>
   );
@@ -199,6 +219,7 @@ export function PlanDetail({ id }: { id: string }) {
   const [progress, setProgress] = useState<PlanProgress | null>(null);
   const [editingConfig, setEditingConfig] = useState(false);
   const jobsNow = useJobs();
+  const [deleting, setDeleting] = useState(false);
   // Fontes da marca carregadas para as capas (calendário e prévia do feed) saírem fiéis
   const [fontsTick, setFontsTick] = useState(0);
   const kClient = k.knowledge?.client;
@@ -284,6 +305,7 @@ export function PlanDetail({ id }: { id: string }) {
           {plan.status === "IN_REVIEW" && p.canWrite && ideas.length > 0 && !generating && (
             <ConfirmButton variant="primary" label="Aprovar e enviar para produção" question={`Enviar ${ideas.length} pautas?`} confirmLabel="Aprovar" onConfirm={approve} />
           )}
+          {p.canWrite && !generating && <Button variant="ghost" onClick={() => setDeleting(true)}>Excluir planejamento</Button>}
         </div>
       </div>
 
@@ -355,6 +377,7 @@ export function PlanDetail({ id }: { id: string }) {
           )}
         </div>
       </div>
+      {deleting && plan && <DeletePlanDialog plan={plan} onClose={() => setDeleting(false)} onDeleted={() => go("planejamento")} />}
       {sel && k.knowledge && <ItemModal taken={items.filter((c) => c.id !== sel.id && c.date).map((c) => c.date!)} plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
     </div>
   );
@@ -441,6 +464,48 @@ function MonthGrid({ plan, items, onPick, files, redraw }: { plan: Plan; items: 
   );
 }
 
+/** Excluir planejamento: pergunta se os posts dele também saem (e limpa tudo) ou ficam soltos na Produção. */
+export function DeletePlanDialog({ plan, onClose, onDeleted }: { plan: Plan; onClose: () => void; onDeleted: () => void }) {
+  const { p, contents, clients } = useApp();
+  const [busy, setBusy] = useState<string | null>(null);
+  const posts = contents.data.filter((c) => c.planId === plan.id);
+  const active = posts.filter((c) => c.status !== "ARCHIVED");
+  const inProduction = active.filter((c) => c.status !== "IDEA").length;
+  const name = `${MONTH_LABELS[plan.month - 1]} ${plan.year} · ${clients.data.find((c) => c.id === plan.clientId)?.name ?? ""}`;
+  async function run(withPosts: boolean) {
+    setBusy(withPosts ? "all" : "plan");
+    try {
+      for (const c of posts) {
+        if (withPosts) await p.db!.doc(`contents/${c.id}`).delete();
+        else await p.db!.doc(`contents/${c.id}`).update({ planId: null, updatedAt: now() });
+      }
+      await p.db!.doc(`plans/${plan.id}`).delete();
+      await audit(p.db, p.userId, "plan.delete", "Plan", `Planejamento ${name} excluído${withPosts ? ` com ${posts.length} post(s)` : ` (posts mantidos: ${posts.length})`}`, { entityId: plan.id, clientId: plan.clientId });
+      toast.ok(withPosts ? `Planejamento e ${posts.length} post(s) excluídos.` : "Planejamento excluído. Os posts continuam na Produção.");
+      onDeleted();
+    } catch (e) { toast.err(dbErrorMessage(e)); setBusy(null); }
+  }
+  return (
+    <Modal title="Excluir planejamento" onClose={onClose}>
+      <div className="stack">
+        <p>Excluir o planejamento <strong className="cap">{name}</strong>?</p>
+        {posts.length > 0 ? (
+          <>
+            <p className="small">Ele tem <strong>{active.length} post(s)</strong>{inProduction ? <> — {inProduction} já na Produção (com textos e designs)</> : null}{posts.length > active.length ? ` e ${posts.length - active.length} arquivado(s)` : ""}. O que fazer com eles?</p>
+            <div className="stack-sm">
+              <Button variant="danger" busy={busy === "all"} disabled={Boolean(busy)} onClick={() => run(true)}>Excluir o planejamento e todos os {posts.length} post(s)</Button>
+              <p className="tiny muted">Apaga as pautas, textos, designs, comentários e histórico desses posts. Não dá para desfazer.</p>
+              <Button busy={busy === "plan"} disabled={Boolean(busy)} onClick={() => run(false)}>Excluir só o planejamento e manter os posts</Button>
+              <p className="tiny muted">Os posts continuam na Produção e no calendário, sem vínculo com um planejamento.</p>
+            </div>
+          </>
+        ) : <Button variant="danger" busy={Boolean(busy)} onClick={() => run(true)}>Excluir planejamento</Button>}
+        <Button variant="ghost" onClick={onClose} disabled={Boolean(busy)}>Cancelar</Button>
+      </div>
+    </Modal>
+  );
+}
+
 const IN_FEED = new Set(["FEED", "PHOTO", "CAROUSEL", "REELS"]);
 
 /**
@@ -468,7 +533,7 @@ function FeedPreview({ plan, items, files, redraw, onPick, canEdit }: { plan: Pl
     <aside className="feed-preview" aria-label="Prévia do feed do Instagram">
       <div className="phone">
         <div className="ig-head">
-          <span className="ig-avatar" aria-hidden>{client?.name.slice(0, 1)}</span>
+          <ClientAvatar client={client} size={40} className="ig-avatar-img" />
           <div><strong className="small">{client?.name.toLowerCase().replace(/\s+/g, "")}</strong><p className="tiny muted">{posts.length} posts neste mês{stories ? ` · ${stories} stories (fora do grid)` : ""}</p></div>
         </div>
         <div className="ig-grid">

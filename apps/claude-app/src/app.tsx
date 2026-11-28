@@ -1,5 +1,7 @@
 import { JobsMenu } from "./ui/jobs";
+import { CalendarPage } from "./pages/calendar";
 import { ICONS } from "./lib/icons";
+import { MIBIA_SYMBOL_COLOR, MIBIA_SYMBOL_WHITE } from "./lib/brand-assets";
 import { initPlatform, type Platform } from "./lib/platform";
 import { useCollection, type Live } from "./lib/data";
 import type { Client, Content, Plan, Skill } from "./lib/model";
@@ -48,7 +50,8 @@ function useHash() {
 const NAV = [
   { hash: "", label: "Painel", icon: "chart-column", match: (h: string) => h === "" },
   { hash: "clientes", label: "Clientes", icon: "users", match: (h: string) => h === "clientes" || h.startsWith("cliente-") },
-  { hash: "planejamento", label: "Planejamento", icon: "calendar", match: (h: string) => h === "planejamento" || h.startsWith("plano-") },
+  { hash: "planejamento", label: "Planejamento", icon: "clipboard-list", match: (h: string) => h === "planejamento" || h.startsWith("plano-") },
+  { hash: "calendario", label: "Calendário", icon: "calendar", match: (h: string) => h === "calendario" },
   { hash: "producao", label: "Produção", icon: "list-checks", match: (h: string) => h === "producao" || h.startsWith("producao-") },
   { hash: "skills", label: "Skills", icon: "sparkles", match: (h: string) => h === "skills" || h.startsWith("skill-") },
   { hash: "ajustes", label: "Equipe e registros", icon: "settings", match: (h: string) => h === "ajustes" },
@@ -64,18 +67,9 @@ export async function applyTitleFont(db: NonNullable<Platform["db"]>) {
   } catch { /* sem configuração */ }
 }
 
-/** Símbolo da Mibia (foguete-pin com as faixas amarelas), redesenhado em vetor. */
-export function MibiaMark({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 100 110" aria-hidden="true">
-      <path d="M20 80 V46 A30 30 0 0 1 80 46 V80 H62 L50 93 L38 80 Z" fill="none" stroke="currentColor" strokeWidth="10" strokeLinejoin="miter" />
-      <circle cx="50" cy="47" r="12" fill="currentColor" />
-      <g fill="#fad700">
-        <polygon points="24,89 37,89 40,94 21,94" /><polygon points="63,89 76,89 79,94 60,94" />
-        <polygon points="17,99 42,99 46,105 13,105" /><polygon points="58,99 83,99 87,105 54,105" />
-      </g>
-    </svg>
-  );
+/** Símbolo original da Mibia (arquivo da marca, proporção preservada). */
+export function MibiaMark({ className, variant = "white" }: { className?: string; variant?: "white" | "color" }) {
+  return <img className={className} src={variant === "white" ? MIBIA_SYMBOL_WHITE : MIBIA_SYMBOL_COLOR} alt="" aria-hidden="true" />;
 }
 function NavIcon({ name }: { name: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONS[name]?.svg ?? "" }} />;
@@ -118,6 +112,7 @@ export function App() {
   else if (hash.startsWith("plano-")) page = <PlanDetail id={hash.slice(6)} />;
   else if (hash === "producao") page = <ProductionPage />;
   else if (hash.startsWith("producao-")) page = <ProductionPage openId={hash.slice(9)} />;
+  else if (hash === "calendario") page = <CalendarPage />;
   else if (hash === "skills") page = <SkillsPage />;
   else if (hash.startsWith("skill-")) page = <SkillDetail slug={hash.slice(6)} />;
   else if (hash === "ajustes") page = <SettingsPage />;
@@ -129,7 +124,7 @@ export function App() {
         <aside className="sidebar">
           <a className="brand" href="#" onClick={(e) => { e.preventDefault(); go(""); }} aria-label="Social Mibia — Painel">
             <MibiaMark className="brand-mark" />
-            <span className="brand-name"><b>social <span>mibia</span></b><small>marketing com IA</small></span>
+            <span className="brand-name"><span className="wordmark"><span className="wm-social">social</span> <span className="wm-mibia">mibia</span></span><small>marketing com IA</small></span>
           </a>
           <nav className="nav" aria-label="Principal">
             <span className="nav-label">Operação</span>

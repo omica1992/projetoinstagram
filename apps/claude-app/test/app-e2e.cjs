@@ -46,7 +46,7 @@ const D = "/tmp/claude-0/e2e";
   step("identidade visual: cor inválida recusada, válida salva");
 
   await click("button[role=tab]:has-text('Banco de imagens')");
-  await page.setInputFiles("input[type=file]", `${D}/vitrine.png`);
+  await page.setInputFiles(".uploader input[type=file]", `${D}/vitrine.png`);
   await page.getByText("1 arquivo(s) enviados.").waitFor();
   await click("button:has-text('Analisar 1 com Claude')");
   await page.locator(".chip-ai", { hasText: "vitrine" }).waitFor();
@@ -55,7 +55,7 @@ const D = "/tmp/claude-0/e2e";
   step("imagem enviada, analisada pelo Claude e encontrada pela tag");
 
   await click("button[role=tab]:has-text('Documentos')");
-  await page.setInputFiles("input[type=file]", `${D}/precos.txt`);
+  await page.setInputFiles(".uploader input[type=file]", `${D}/precos.txt`);
   await page.getByText("Resumir com Claude").first().waitFor();
   await click("button:has-text('Resumir com Claude')");
   await page.getByText("Resumo do documento").waitFor();

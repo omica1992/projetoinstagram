@@ -1,9 +1,10 @@
 import { useApp } from "../app";
 import { DriveBrowser, DriveLink } from "./drive";
+import { ClientAvatar } from "../ui/avatar";
 import { readFontMeta, WEIGHT_NAMES, weightLabel, type FontMeta } from "../lib/fonts";
 import { fontFileMeta } from "../lib/design";
 import { analyzeImage, extractBrandFromManual, summarizeDocument, type ExtractedBrand } from "../lib/ai";
-import { audit, clean, newId, now } from "../lib/data";
+import { audit, clean, newId, now, useCollection } from "../lib/data";
 import { formatSize, optimizeImage } from "../lib/files";
 import { ANALYZABLE, assetErrorMessage, DOC_TYPES, DOCX_TYPE, extractText, fileType, formatBytes, IMAGE_TYPES, imageSize, renderPdfPages, uploadAsset } from "../lib/files";
 import { useKnowledge } from "../lib/knowledge";
@@ -65,7 +66,7 @@ export function ClientsPage() {
                 const pct = completeness(c.profile);
                 return (
                   <tr key={c.id} className="clickable" onClick={() => go("cliente-" + c.id)}>
-                    <td><a href={"#cliente-" + c.id} onClick={(e) => e.preventDefault()}><strong>{c.name}</strong></a></td>
+                    <td><a href={"#cliente-" + c.id} onClick={(e) => e.preventDefault()} className="client-cell"><ClientAvatar client={c} size={34} /><strong>{c.name}</strong></a></td>
                     <td className="muted">{c.segment || "—"}</td>
                     <td><Badge tone={c.status === "ACTIVE" ? "good" : "neutral"}>{c.status === "ACTIVE" ? "Ativo" : c.status === "PAUSED" ? "Pausado" : "Arquivado"}</Badge></td>
                     <td><div className="meter" title={`${pct}%`}><div style={{ width: `${Math.max(3, pct)}%` }} className={pct >= 80 ? "meter-good" : pct >= 50 ? "meter-warn" : "meter-bad"} /></div><span className="small muted">{pct}%</span></td>
@@ -135,7 +136,7 @@ export function ClientDetail({ id }: { id: string }) {
       <div className="page-head">
         <div>
           <a href="#clientes" className="back" onClick={(e) => { e.preventDefault(); go("clientes"); }}>← Clientes</a>
-          <h1>{client.name}</h1>
+          <div className="client-title"><AvatarEditor client={client} /><h1>{client.name}</h1></div>
           <p className="muted">{client.segment || "Segmento não informado"} · base {completeness(client.profile)}% completa</p>
         </div>
         <div className="row wrap"><DriveLink client={client} /><Button onClick={() => go("planejamento")}>Planejamentos</Button></div>
@@ -999,4 +1000,57 @@ function PreferencesTab({ client }: { client: Client }) {
       </Card>
     </div>
   );
+}
+
+/** Foto de perfil do cliente: clique para enviar (recortada em quadrado e otimizada) ou trocar. */
+function AvatarEditor({ client }: { client: Client }) {
+  const { p } = useApp();
+  const [busy, setBusy] = useState(false);
+  const logos = useCollection<ClientFile>(p.db, `clients/${client.id}/files`, ["kind", "==", "LOGO"]);
+  async function setFrom(blob: Blob) {
+    if (!p.assets || !p.db) return;
+    setBusy(true);
+    try {
+      const square = await squareCrop(blob, 400);
+      const up = await uploadAsset(p.assets, new File([square], "perfil.jpg", { type: "image/jpeg" }));
+      const old = client.avatarAssetId;
+      await p.db.doc(`clients/${client.id}`).update({ avatarUrl: up.url, avatarAssetId: up.id, updatedAt: now() });
+      if (old) await p.assets.delete(old).catch(() => {});
+      toast.ok("Foto de perfil atualizada.");
+    } catch (e) { toast.err(assetErrorMessage(e, "a foto") ?? dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!p.db) return;
+    await p.db.doc(`clients/${client.id}`).update({ avatarUrl: null, avatarAssetId: null }).catch((e) => toast.err(dbErrorMessage(e)));
+    if (client.avatarAssetId) await p.assets?.delete(client.avatarAssetId).catch(() => {});
+  }
+  if (!p.canWrite || !p.assets) return <ClientAvatar client={client} size={56} />;
+  const logo = logos.data.find((f) => f.mimeType?.startsWith("image/"));
+  return (
+    <div className="avatar-edit">
+      <label className={"avatar-btn" + (busy ? " is-busy" : "")} title="Trocar foto de perfil">
+        <ClientAvatar client={client} size={56} />
+        <span className="avatar-cam" aria-hidden="true">✎</span>
+        <input type="file" accept="image/*" hidden aria-label="Enviar foto de perfil do cliente" onChange={(e) => { const f = e.target.files?.[0]; if (f) void setFrom(f); e.target.value = ""; }} />
+      </label>
+      <div className="avatar-actions tiny">
+        {!client.avatarUrl && logo && <button className="link" onClick={async () => setFrom(await (await fetch(logo.url)).blob())}>usar o logo</button>}
+        {client.avatarUrl && <button className="link" onClick={remove}>remover foto</button>}
+      </div>
+    </div>
+  );
+}
+
+/** Recorta o centro da imagem em quadrado e reduz (foto de perfil). */
+async function squareCrop(blob: Blob, side: number): Promise<Blob> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const s = Math.min(img.naturalWidth, img.naturalHeight);
+    const c = document.createElement("canvas"); c.width = side; c.height = side;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, side, side);
+    ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, side, side);
+    return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Falha ao preparar a foto."))), "image/jpeg", 0.9));
+  } finally { URL.revokeObjectURL(url); }
 }
