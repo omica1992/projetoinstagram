@@ -59,11 +59,12 @@
     }
     if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }], audio: "acústico" }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
     if (text.includes("Revise este conteúdo")) return { score: 7, approved: false, issues: [{ severity: "blocking", field: "legenda", problem: "Palavra proibida", fix: "Remover" }] };
+    if (text.includes("manual da marca")) { window.__lastImages = window.__pendingImages || 0; return { colors: [{ name: "Dourado", hex: "#c8902e", role: "primary" }, { name: "Café", hex: "#4A2C1A", role: "secondary" }, { name: "Inválida", hex: "dourado", role: "accent" }], primaryFont: "Fraunces", secondaryFont: "Inter", typographyNotes: "Títulos em Fraunces 600", graphicStyle: "Minimalista", textures: "Textura de papel kraft e trigo estilizado", logoUsage: "Área de proteção igual à altura do P", photographicStyle: "", visualGuidelines: "Evitar fundos poluídos", summary: "Manual da Padaria com paleta dourada.", missing: ["estilo fotográfico"] }; }
     if (text.includes("Analise esta imagem")) return { description: "Vitrine com pães", people: [], products: ["pão"], environments: ["padaria"], tags: ["vitrine", "pão"] };
     if (text.includes("material institucional")) return { summary: "Resumo do documento", keyFacts: ["Fato 1", "Fato 2"] };
     return null;
   }
-  const sample = async (input, opts = {}) => { await new Promise((r) => setTimeout(r, 150)); const a = fakeAnswer(input); const text = a ? JSON.stringify(a) : "Resposta de teste da Skill."; opts.onText?.({ text, delta: text }); return { text, truncated: false, modelTierApplied: "default" }; };
+  const sample = async (input, opts = {}) => { window.__pendingImages = (opts.images || []).length; await new Promise((r) => setTimeout(r, 150)); const a = fakeAnswer(input); const text = a ? JSON.stringify(a) : "Resposta de teste da Skill."; opts.onText?.({ text, delta: text }); return { text, truncated: false, modelTierApplied: "default" }; };
   sample.json = async (input, opts) => { const { text } = await sample(input, opts); return JSON.parse(text); };
   sample.limits = async () => ({ maxInputBytes: 262144, images: { maxCount: 5, maxBytes: 5e6, mediaTypes: ["image/png", "image/jpeg"] } });
 

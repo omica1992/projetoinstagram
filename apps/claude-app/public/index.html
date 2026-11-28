@@ -161,6 +161,8 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .tab-count { font-size: .72rem; background: var(--surface-2); color: var(--muted); padding: 0 7px; border-radius: 999px; }
 
 .color-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.color-row .input { width: auto; flex: 1 1 140px; min-width: 0; }
+.color-row .input-narrow { flex: 0 1 140px; }
 .color-row input[type=color] { width: 40px; height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: var(--surface); }
 .uploader { display: flex; flex-direction: column; gap: 8px; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
@@ -223,6 +225,13 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .skill-card { text-align: left; font: inherit; color: var(--fg); cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .skill-card:hover { border-color: var(--accent); }
 
+.extraction { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--surface-2); }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; }
+.swatch { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 64px; }
+.swatch-chip { width: 44px; height: 44px; border-radius: 8px; border: 1px solid var(--line); }
+.text-warn { color: var(--warn); }
+.font-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.font-sample { font-size: 1.25rem; line-height: 1.3; overflow-wrap: anywhere; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(10, 16, 14, .45); display: flex; align-items: flex-start; justify-content: center; overflow-y: auto;
   padding: calc(env(safe-area-inset-top, 0px) + 24px) max(12px, env(safe-area-inset-right, 0px)) 24px max(12px, env(safe-area-inset-left, 0px)); }
 .modal { background: var(--bg); border-radius: 14px; width: 100%; max-width: 560px; box-shadow: 0 20px 60px rgba(0,0,0,.3); outline: none; }

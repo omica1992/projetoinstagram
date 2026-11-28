@@ -68,7 +68,8 @@ export function clientContext(k: ClientKnowledge, opts: { history?: boolean; ref
     line("Ofertas e campanhas vigentes", p.currentOffers), line("Concorrentes", p.mainCompetitors),
     "## Identidade visual",
     b.colors?.length ? `Cores: ${b.colors.map((c) => `${c.name} ${c.hex} (${c.role})`).join(", ")}` : "",
-    line("Fontes", [b.primaryFont, b.secondaryFont].filter(Boolean) as string[]), line("Estilo gráfico", b.graphicStyle),
+    line("Fontes", [b.primaryFont, b.secondaryFont].filter(Boolean) as string[]), line("Uso da tipografia", b.typographyNotes),
+    line("Estilo gráfico", b.graphicStyle), line("Texturas e grafismos", b.textures), line("Uso do logo", b.logoUsage),
     line("Estilo fotográfico", b.photographicStyle), line("Diretrizes visuais", b.visualGuidelines),
   ];
   const prefs = k.preferences.filter((x) => x.active).sort((a, z) => z.weight - a.weight).slice(0, 40);
@@ -273,6 +274,40 @@ export async function reviewContent(sample: SampleFn, skills: Skill[], knowledge
     `${JSON.stringify({ title: c.title, format: c.format, briefing: c.body, copy: c.copy })}\n\n` +
     `Responda só com JSON: {"score": número 0-10, "approved": boolean, "issues":[{"severity":"blocking"|"suggestion","field": string, "problem": string, "fix": string}]}`,
     "quick");
+}
+
+// ─────────────────────────── Manual da marca ───────────────────────────
+
+export interface ExtractedBrand {
+  colors: { name: string; hex: string; role: "primary" | "secondary" | "accent" | "neutral" }[];
+  primaryFont: string; secondaryFont: string; typographyNotes: string; graphicStyle: string; textures: string;
+  logoUsage: string; photographicStyle: string; visualGuidelines: string; summary: string; missing: string[];
+}
+
+/** Lê o manual da marca (texto + imagens das páginas) e extrai a identidade visual. */
+export async function extractBrandFromManual(sample: SampleFn, title: string, text: string, pages: Blob[]): Promise<ExtractedBrand> {
+  const r = (await sample.json(
+    `Você é diretor de arte. Leia o manual da marca "${title}" (texto extraído abaixo e imagens de algumas páginas, quando houver) e extraia a identidade visual.\n` +
+    `Regras: use só o que está no manual; não invente. Cores em HEX (#RRGGBB) — se o manual trouxer só RGB ou CMYK, converta para HEX; se só houver a amostra visual, estime o HEX a partir da imagem e diga isso em "missing". ` +
+    `Classifique cada cor como primary, secondary, accent ou neutral. Fontes: nome da família principal e secundária. ` +
+    `Escreva os campos de texto em português, objetivos, prontos para orientar quem cria peças. Campo vazio quando o manual não trata do assunto.\n\n` +
+    `<manual>\n${text.slice(0, 120_000) || "(sem texto extraível; use as imagens)"}\n</manual>\n\n` +
+    `Responda só com JSON: {"colors":[{"name":string,"hex":"#RRGGBB","role":"primary"|"secondary"|"accent"|"neutral"}],"primaryFont":string,"secondaryFont":string,` +
+    `"typographyNotes":string (pesos, hierarquia, usos),"graphicStyle":string,"textures":string (texturas, padrões e grafismos),"logoUsage":string (versões, área de proteção, tamanho mínimo, fundos, usos proibidos),` +
+    `"photographicStyle":string,"visualGuidelines":string (composição, o que evitar),"summary":string (2 a 4 frases),"missing":string[] (o que o manual não informa ou foi estimado)}`,
+    { modelTier: "default", images: pages.length ? pages : undefined })) as Partial<ExtractedBrand>;
+  const roles = ["primary", "secondary", "accent", "neutral"];
+  const colors = (r.colors ?? [])
+    .map((c) => ({ name: String(c?.name ?? "").trim(), hex: String(c?.hex ?? "").trim().toUpperCase(), role: (roles.includes(c?.role) ? c.role : "secondary") as ExtractedBrand["colors"][number]["role"] }))
+    .filter((c) => /^#[0-9A-F]{6}$/.test(c.hex))
+    .filter((c, i, all) => all.findIndex((x) => x.hex === c.hex) === i)
+    .slice(0, 16);
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  return {
+    colors, primaryFont: str(r.primaryFont), secondaryFont: str(r.secondaryFont), typographyNotes: str(r.typographyNotes), graphicStyle: str(r.graphicStyle),
+    textures: str(r.textures), logoUsage: str(r.logoUsage), photographicStyle: str(r.photographicStyle), visualGuidelines: str(r.visualGuidelines),
+    summary: str(r.summary), missing: Array.isArray(r.missing) ? r.missing.map(String).slice(0, 12) : [],
+  };
 }
 
 // ─────────────────────────── Arquivos ───────────────────────────

@@ -45,6 +45,29 @@ export async function extractText(file: Blob, mimeType: string): Promise<string 
   return null;
 }
 
+/** Renderiza páginas de um PDF como imagens (para o Claude ver amostras de cor, logos e grafismos do manual). */
+export async function renderPdfPages(file: Blob, maxPages: number, maxSide = 1400): Promise<Blob[]> {
+  if (typeof pdfjsLib === "undefined") return [];
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "pdf.worker.min.js";
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const n = Math.min(pdf.numPages, maxPages);
+  // Distribui as páginas pelo manual (capa, cores, tipografia e aplicações costumam estar espalhadas)
+  const pages = n >= pdf.numPages ? Array.from({ length: n }, (_, i) => i + 1) : Array.from({ length: n }, (_, i) => 1 + Math.round((i * (pdf.numPages - 1)) / (n - 1 || 1)));
+  const out: Blob[] = [];
+  for (const num of Array.from(new Set(pages))) {
+    const page = await pdf.getPage(num);
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: Math.min(2, maxSide / Math.max(base.width, base.height)) });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    await page.render({ canvasContext: canvas.getContext("2d")!, viewport }).promise;
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+    if (blob) out.push(blob);
+  }
+  return out;
+}
+
 export function formatBytes(n: number) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`;

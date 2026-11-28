@@ -1,7 +1,7 @@
 import { useApp } from "../app";
-import { analyzeImage, summarizeDocument } from "../lib/ai";
+import { analyzeImage, extractBrandFromManual, summarizeDocument, type ExtractedBrand } from "../lib/ai";
 import { audit, clean, newId, now } from "../lib/data";
-import { ANALYZABLE, DOC_TYPES, extractText, formatBytes, IMAGE_TYPES, imageSize, uploadAsset } from "../lib/files";
+import { ANALYZABLE, DOC_TYPES, extractText, formatBytes, IMAGE_TYPES, imageSize, renderPdfPages, uploadAsset } from "../lib/files";
 import { useKnowledge } from "../lib/knowledge";
 import type { Brand, BrandColor, Client, ClientFile, FileKind, Profile, Reference } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
@@ -208,13 +208,23 @@ function ProfileTab({ client }: { client: Client }) {
 const VISUAL_KINDS: { value: FileKind; label: string }[] = [
   { value: "LOGO", label: "Logos e versões" }, { value: "GRAPHIC_ELEMENT", label: "Elementos gráficos" }, { value: "TEXTURE", label: "Texturas e padrões" },
   { value: "ICON", label: "Ícones" }, { value: "FRAME", label: "Molduras" }, { value: "TEMPLATE", label: "Templates aprovados" },
-  { value: "FONT", label: "Fontes" }, { value: "APPROVED_DESIGN", label: "Designs aprovados" }, { value: "REJECTED_DESIGN", label: "Designs rejeitados" },
+  { value: "APPROVED_DESIGN", label: "Designs aprovados" }, { value: "REJECTED_DESIGN", label: "Designs rejeitados" },
+];
+
+const BRAND_TEXT_FIELDS: { key: keyof Brand; label: string; hint?: string; rows: number }[] = [
+  { key: "typographyNotes", label: "Uso da tipografia", hint: "Pesos, hierarquia, tamanhos, combinações", rows: 2 },
+  { key: "graphicStyle", label: "Estilo gráfico", rows: 2 },
+  { key: "textures", label: "Texturas e grafismos", hint: "Padrões, formas, molduras e elementos de apoio", rows: 2 },
+  { key: "logoUsage", label: "Uso do logo", hint: "Versões, área de proteção, tamanho mínimo, fundos e usos proibidos", rows: 3 },
+  { key: "photographicStyle", label: "Estilo fotográfico", rows: 2 },
+  { key: "visualGuidelines", label: "Diretrizes visuais", hint: "Regras de composição e o que evitar", rows: 3 },
 ];
 
 function BrandTab({ client, files }: { client: Client; files: ClientFile[] }) {
   const { p } = useApp();
   const [brand, setBrand] = useState<Brand>(() => ({ colors: [], ...client.brand }));
   const [busy, setBusy] = useState(false);
+  const [pendingApply, setPendingApply] = useState(false);
   const colors = brand.colors ?? [];
   const setColor = (i: number, patch: Partial<BrandColor>) => setBrand({ ...brand, colors: colors.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
   async function save() {
@@ -223,17 +233,38 @@ function BrandTab({ client, files }: { client: Client; files: ClientFile[] }) {
     setBusy(true);
     try {
       await p.db!.doc(`clients/${client.id}`).update(clean({ brand: { ...brand, colors: colors.map((c) => ({ ...c, hex: c.hex.toUpperCase() })) }, updatedAt: now() }));
-      await audit(p.db, p.userId, "client.brand.update", "Client", `Identidade visual de "${client.name}" atualizada`, { entityId: client.id, clientId: client.id });
+      await audit(p.db, p.userId, "client.brand.update", "Client", `Identidade visual de "${client.name}" atualizada${pendingApply ? " a partir do manual da marca" : ""}`, { entityId: client.id, clientId: client.id });
+      setPendingApply(false);
       toast.ok("Identidade visual salva.");
     } catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  function applyExtraction(x: ExtractedBrand, manualFileId: string) {
+    // Só substitui o que o manual trouxe; o que veio vazio mantém o valor atual
+    const keep = (v: string, cur?: string) => v || cur || "";
+    setBrand({
+      ...brand,
+      colors: x.colors.length ? x.colors : colors,
+      primaryFont: keep(x.primaryFont, brand.primaryFont), secondaryFont: keep(x.secondaryFont, brand.secondaryFont),
+      typographyNotes: keep(x.typographyNotes, brand.typographyNotes), graphicStyle: keep(x.graphicStyle, brand.graphicStyle),
+      textures: keep(x.textures, brand.textures), logoUsage: keep(x.logoUsage, brand.logoUsage),
+      photographicStyle: keep(x.photographicStyle, brand.photographicStyle), visualGuidelines: keep(x.visualGuidelines, brand.visualGuidelines),
+      manualFileId, extractedAt: now(),
+    });
+    setPendingApply(true);
+    toast.info("Dados do manual aplicados abaixo. Revise e clique em “Salvar identidade visual”.");
   }
   const rgb = (hex: string) => { if (!/^#[0-9a-f]{6}$/i.test(hex)) return ""; const n = parseInt(hex.slice(1), 16); return `RGB ${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`; };
   const ro = !p.canWrite;
   const visual = files.filter((f) => VISUAL_KINDS.some((k) => k.value === f.kind));
+  const manuals = files.filter((f) => f.kind === "BRAND_MANUAL");
+  const fonts = files.filter((f) => f.kind === "FONT");
   return (
     <div className="stack">
-      <Card title="Paleta de cores">
+      <BrandManualCard client={client} manuals={manuals} onApply={applyExtraction} />
+      {pendingApply && <Notice tone="warn">Há dados do manual ainda não salvos. Revise a paleta e os campos abaixo e clique em “Salvar identidade visual”.</Notice>}
+      <Card title="Paleta de cores" sub={manuals.length ? undefined : "Sem manual da marca? Preencha à mão."}>
         <div className="stack-sm">
+          {colors.length === 0 && <p className="small muted">Nenhuma cor cadastrada.</p>}
           {colors.map((c, i) => (
             <div key={i} className="color-row">
               <input type="color" aria-label="Cor" disabled={ro} value={/^#[0-9a-f]{6}$/i.test(c.hex) ? c.hex : "#000000"} onChange={(e) => setColor(i, { hex: e.target.value.toUpperCase() })} />
@@ -253,14 +284,22 @@ function BrandTab({ client, files }: { client: Client; files: ClientFile[] }) {
         <div className="grid-2">
           <Field label="Tipografia principal" id="br-f1"><input id="br-f1" className="input" disabled={ro} value={brand.primaryFont ?? ""} onChange={(e) => setBrand({ ...brand, primaryFont: e.target.value })} /></Field>
           <Field label="Tipografia secundária" id="br-f2"><input id="br-f2" className="input" disabled={ro} value={brand.secondaryFont ?? ""} onChange={(e) => setBrand({ ...brand, secondaryFont: e.target.value })} /></Field>
-          <Field label="Estilo gráfico" id="br-g"><textarea id="br-g" className="input" rows={2} disabled={ro} value={brand.graphicStyle ?? ""} onChange={(e) => setBrand({ ...brand, graphicStyle: e.target.value })} /></Field>
-          <Field label="Estilo fotográfico" id="br-p"><textarea id="br-p" className="input" rows={2} disabled={ro} value={brand.photographicStyle ?? ""} onChange={(e) => setBrand({ ...brand, photographicStyle: e.target.value })} /></Field>
+          {BRAND_TEXT_FIELDS.map((f) => (
+            <Field key={f.key} label={f.label} id={"br-" + f.key} hint={f.hint}>
+              <textarea id={"br-" + f.key} className="input" rows={f.rows} disabled={ro} value={(brand[f.key] as string) ?? ""} onChange={(e) => setBrand({ ...brand, [f.key]: e.target.value })} />
+            </Field>
+          ))}
         </div>
-        <Field label="Diretrizes visuais" id="br-v" hint="Regras de composição e o que evitar"><textarea id="br-v" className="input" rows={3} disabled={ro} value={brand.visualGuidelines ?? ""} onChange={(e) => setBrand({ ...brand, visualGuidelines: e.target.value })} /></Field>
         {!ro && <div className="row" style={{ marginTop: 12 }}><Button variant="primary" busy={busy} onClick={save}>Salvar identidade visual</Button></div>}
       </Card>
+      <Card title="Arquivos de fonte" sub="Envie só fontes com licença de uso (.ttf, .otf, .woff, .woff2)">
+        <Uploader client={client} kinds={[{ value: "FONT", label: "Fonte" }]} accept=".ttf,.otf,.woff,.woff2" />
+        {fonts.length === 0 ? <p className="small muted" style={{ marginTop: 8 }}>Nenhuma fonte enviada.</p> : (
+          <ul className="plain-list" style={{ marginTop: 8 }}>{fonts.map((f) => <FontRow key={f.id} client={client} file={f} />)}</ul>
+        )}
+      </Card>
       <Card title="Biblioteca visual" sub="Logos, elementos, templates e exemplos aprovados ou rejeitados">
-        <Uploader client={client} kinds={VISUAL_KINDS} accept="image/*,.ttf,.otf,.woff,.woff2,application/pdf" />
+        <Uploader client={client} kinds={VISUAL_KINDS} accept="image/*,application/pdf" />
         {VISUAL_KINDS.map((k) => {
           const items = visual.filter((f) => f.kind === k.value);
           return items.length ? (
@@ -272,6 +311,136 @@ function BrandTab({ client, files }: { client: Client; files: ClientFile[] }) {
         })}
       </Card>
     </div>
+  );
+}
+
+/** Manual da marca: o Claude lê o texto e as páginas e extrai paleta, tipografia, grafismos e regras. */
+function BrandManualCard({ client, manuals, onApply }: { client: Client; manuals: ClientFile[]; onApply: (x: ExtractedBrand, fileId: string) => void }) {
+  const { p } = useApp();
+  const [step, setStep] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const latest = manuals[0];
+  const extraction = (latest as (ClientFile & { brandExtraction?: ExtractedBrand }) | undefined)?.brandExtraction;
+
+  async function read(file: Blob, mimeType: string, fileId: string, title: string) {
+    if (!p.sample) throw new Error("O Claude não está disponível nesta visualização; o manual ficou salvo para ler depois.");
+    setStep("Extraindo o texto do manual…");
+    const text = mimeType === "application/pdf" ? (await extractText(file, mimeType).catch(() => "")) ?? "" : "";
+    setStep("Preparando as páginas para o Claude ver cores, logos e grafismos…");
+    const lim = await p.sample.limits().catch(() => null);
+    const maxImages = Math.min(lim?.images?.maxCount ?? 0, 8);
+    const pages = !maxImages ? [] : mimeType === "application/pdf" ? await renderPdfPages(file, maxImages).catch(() => []) : [file];
+    setStep("O Claude está lendo o manual…");
+    const x = await extractBrandFromManual(p.sample, title, text, pages);
+    await p.db!.doc(`clients/${client.id}/files/${fileId}`).update(clean({
+      brandExtraction: x, summary: x.summary, keyFacts: x.missing.length ? [`Não informado ou estimado no manual: ${x.missing.join("; ")}`] : [], aiStatus: "DONE",
+    }));
+    if (text) await p.db!.doc(`clients/${client.id}/texts/${fileId}`).set({ text: text.slice(0, 120_000) });
+    await audit(p.db, p.userId, "brand.manual.extract", "File", `Claude leu o manual da marca "${title}" (${x.colors.length} cores)`, { clientId: client.id, entityId: fileId });
+    return x;
+  }
+
+  async function onFile(list: FileList | null) {
+    const file = list?.[0];
+    if (!file) return;
+    setError("");
+    if (!(file.type === "application/pdf" || ANALYZABLE.includes(file.type))) return setError("Envie o manual em PDF (ou uma imagem JPG/PNG).");
+    if (!p.assets) return setError("Envio de arquivos disponível só para Editores desta página.");
+    try {
+      setStep("Enviando o manual…");
+      const up = await uploadAsset(p.assets, file);
+      const fid = newId();
+      await p.db!.doc(`clients/${client.id}/files/${fid}`).set(clean({
+        kind: "BRAND_MANUAL", title: file.name.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: file.type, size: file.size,
+        tags: [], aiTags: [], aiStatus: "PENDING", favorite: false, createdAt: now(), createdBy: p.userId,
+      }));
+      const x = await read(file, file.type, fid, file.name);
+      toast.ok(`Manual lido: ${x.colors.length} cores e ${[x.primaryFont, x.secondaryFont].filter(Boolean).length} fontes encontradas. Revise e aplique.`);
+    } catch (e) {
+      setError((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error && e.message ? e.message : dbErrorMessage(e));
+    } finally { setStep(null); }
+  }
+
+  async function reread() {
+    if (!latest) return;
+    setError("");
+    try {
+      setStep("Baixando o manual…");
+      const blob = await (await fetch(latest.url)).blob();
+      await read(blob, latest.mimeType, latest.id, latest.title);
+      toast.ok("Manual lido de novo.");
+    } catch (e) {
+      setError((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error && e.message ? e.message : dbErrorMessage(e));
+    } finally { setStep(null); }
+  }
+
+  return (
+    <Card title="Manual da marca" sub="Anexe o manual e o Claude extrai paleta, tipografia, texturas, grafismos e regras de uso. Você revisa antes de salvar."
+      actions={p.canWrite && p.assets && (
+        <label className={"btn btn-primary" + (step ? " is-busy" : "")}>
+          {latest ? "Anexar outro manual" : "Anexar manual da marca"}
+          <input type="file" hidden accept="application/pdf,image/png,image/jpeg,image/webp" disabled={Boolean(step)} onChange={(e) => { void onFile(e.target.files); e.target.value = ""; }} />
+        </label>
+      )}>
+      <div className="stack-sm">
+        {error && <Notice tone="bad">{error}</Notice>}
+        {step && <p className="step-now"><span className="spinner" aria-hidden="true" />{step}</p>}
+        {!latest && !step && <p className="small muted">O cliente não tem manual? Sem problema: preencha a identidade visual à mão nos campos abaixo.</p>}
+        {latest && (
+          <div className="row wrap small">
+            <a href={latest.url} target="_blank" rel="noreferrer"><strong>{latest.title}</strong></a>
+            <span className="muted">· {formatBytes(latest.size)} · {fmtDate(latest.createdAt)}</span>
+            {latest.aiStatus === "DONE" ? <Badge tone="good">Lido pelo Claude</Badge> : <Badge tone="info">Ainda não lido</Badge>}
+            {p.canWrite && p.sample && !step && <button className="link" onClick={reread}>{latest.aiStatus === "DONE" ? "Ler de novo" : "Ler com Claude"}</button>}
+          </div>
+        )}
+        {extraction && !step && (
+          <div className="extraction">
+            {extraction.summary && <p>{extraction.summary}</p>}
+            {extraction.colors.length > 0 && (
+              <div className="swatches">{extraction.colors.map((c) => (
+                <span key={c.hex} className="swatch"><span className="swatch-chip" style={{ background: c.hex }} aria-hidden="true" /><span className="mono tiny">{c.hex}</span><span className="tiny muted">{c.name}</span></span>
+              ))}</div>
+            )}
+            <dl className="brief small">
+              {extraction.primaryFont && <><dt>Fontes</dt><dd>{[extraction.primaryFont, extraction.secondaryFont].filter(Boolean).join(" · ")}</dd></>}
+              {extraction.textures && <><dt>Texturas e grafismos</dt><dd>{extraction.textures}</dd></>}
+              {extraction.logoUsage && <><dt>Uso do logo</dt><dd>{extraction.logoUsage}</dd></>}
+            </dl>
+            {extraction.missing.length > 0 && <p className="small text-warn">Não informado ou estimado: {extraction.missing.join("; ")}</p>}
+            {p.canWrite && <div className="row"><Button variant="primary" onClick={() => onApply(extraction, latest!.id)}>Aplicar à identidade visual</Button></div>}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Uma fonte enviada, com prévia no próprio tipo. */
+function FontRow({ client, file }: { client: Client; file: ClientFile }) {
+  const { p } = useApp();
+  const family = "fonte-" + file.id;
+  const [state, setState] = useState<"loading" | "ok" | "fail">("loading");
+  React.useEffect(() => {
+    let alive = true;
+    const face = new FontFace(family, `url(${file.url})`);
+    face.load().then((f) => { document.fonts.add(f); if (alive) setState("ok"); }).catch(() => alive && setState("fail"));
+    return () => { alive = false; };
+  }, [file.url]);
+  return (
+    <li className="font-row">
+      <div className="grow">
+        <p className="small"><strong>{file.title}</strong> <span className="muted tiny">· {formatBytes(file.size)}</span></p>
+        <p className="font-sample" style={state === "ok" ? { fontFamily: `"${family}", sans-serif` } : undefined}>
+          {state === "fail" ? "Prévia indisponível para este arquivo." : "Pão de verdade, perto de você — ABC abc 123"}
+        </p>
+      </div>
+      <a className="btn btn-ghost btn-sm" href={file.url} target="_blank" rel="noreferrer">Baixar</a>
+      {p.canWrite && <ConfirmButton small variant="ghost" label="Excluir" question="Excluir?" confirmLabel="Excluir" onConfirm={async () => {
+        await p.db!.doc(`clients/${client.id}/files/${file.id}`).delete();
+        await p.assets?.delete(file.assetId).catch(() => {});
+      }} />}
+    </li>
   );
 }
 
@@ -326,7 +495,7 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
             {kinds.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
           </select>
         )}
-        {kind !== "DOCUMENT" && <input className="input" aria-label="Tags" placeholder="Tags (opcional): produto, equipe, fachada" value={tags} onChange={(e) => setTags(e.target.value)} />}
+        {kind !== "DOCUMENT" && kind !== "FONT" && <input className="input" aria-label="Tags" placeholder="Tags (opcional): produto, equipe, fachada" value={tags} onChange={(e) => setTags(e.target.value)} />}
         <label className={"btn btn-primary" + (busy ? " is-busy" : "")}>
           {busy ? "Enviando…" : "Escolher arquivos"}
           <input type="file" multiple accept={accept} hidden disabled={busy} onChange={(e) => { void onFiles(e.target.files); e.target.value = ""; }} />

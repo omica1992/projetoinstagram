@@ -11,14 +11,17 @@ export interface Profile {
   currentOffers?: string; mainCompetitors?: string;
 }
 export interface BrandColor { name: string; hex: string; role: "primary" | "secondary" | "accent" | "neutral" }
-export interface Brand { colors?: BrandColor[]; primaryFont?: string; secondaryFont?: string; graphicStyle?: string; photographicStyle?: string; visualGuidelines?: string }
+export interface Brand {
+  colors?: BrandColor[]; primaryFont?: string; secondaryFont?: string; typographyNotes?: string; graphicStyle?: string; textures?: string;
+  logoUsage?: string; photographicStyle?: string; visualGuidelines?: string; manualFileId?: string; extractedAt?: string;
+}
 
 export interface Client {
   id: string; name: string; segment?: string; status: "ACTIVE" | "PAUSED" | "ARCHIVED"; contractedPostsPerMonth?: number | null;
   profile?: Profile; brand?: Brand; createdAt: string; updatedAt?: string;
 }
 
-export type FileKind = "IMAGE" | "VIDEO" | "LOGO" | "GRAPHIC_ELEMENT" | "TEXTURE" | "ICON" | "FRAME" | "TEMPLATE" | "FONT" | "APPROVED_DESIGN" | "REJECTED_DESIGN" | "DOCUMENT";
+export type FileKind = "IMAGE" | "VIDEO" | "LOGO" | "GRAPHIC_ELEMENT" | "TEXTURE" | "ICON" | "FRAME" | "TEMPLATE" | "FONT" | "APPROVED_DESIGN" | "REJECTED_DESIGN" | "DOCUMENT" | "BRAND_MANUAL";
 export interface ClientFile {
   id: string; kind: FileKind; title: string; assetId: string; url: string; mimeType: string; size: number;
   width?: number; height?: number; tags?: string[]; aiTags?: string[]; aiDescription?: string;
