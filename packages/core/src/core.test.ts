@@ -152,3 +152,36 @@ describe("validação leve do planejamento (app do Claude)", () => {
     }
   });
 });
+
+import { assignUniqueDates, checkDays, enforceFormatCounts } from "./planning-base";
+
+describe("1 publicação por dia e quantidade por formato", () => {
+  const cfg = { ...DEFAULT_PLAN_CONFIG, frequency: 6, formats: ["FEED", "CAROUSEL"] as ("FEED" | "CAROUSEL")[], weekdays: [1, 3, 5] };
+  it("desfaz dias repetidos e mantém os dias da semana escolhidos", () => {
+    const items = [
+      { date: "2026-12-02", format: "FEED" as const }, { date: "2026-12-02", format: "CAROUSEL" as const },
+      { date: "2026-12-04", format: "FEED" as const }, { date: "2026-12-04", format: "CAROUSEL" as const },
+      { date: "2027-01-10", format: "FEED" as const }, { date: "2026-12-07", format: "CAROUSEL" as const },
+    ];
+    const out = assignUniqueDates(items, cfg, 2026, 12);
+    expect(new Set(out.map((i) => i.date)).size).toBe(6);
+    for (const i of out) expect([1, 3, 5]).toContain(new Date(i.date + "T00:00:00Z").getUTCDay());
+    expect(out.map((i) => i.date)).toContain("2026-12-02");
+  });
+  it("aponta quando a frequência passa dos dias disponíveis", () => {
+    expect(checkDays({ ...cfg, frequency: 14 }, 2026, 12)).toMatch(/máximo 1 por dia/);
+    expect(checkDays({ ...cfg, frequency: 13 }, 2026, 12)).toBeNull();
+  });
+  it("faz as quantidades por formato baterem", () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({ date: `2026-12-0${i + 1}`, format: "FEED" as "FEED" | "CAROUSEL" }));
+    const out = enforceFormatCounts(items, { ...cfg, formatCounts: { FEED: 2, CAROUSEL: 4 } });
+    expect(out.filter((i) => i.format === "FEED")).toHaveLength(2);
+    expect(out.filter((i) => i.format === "CAROUSEL")).toHaveLength(4);
+  });
+  it("valida a soma das quantidades", () => {
+    expect(checkPlanConfig({ ...cfg, formatCounts: { FEED: 2, CAROUSEL: 3 } })).toMatch(/somam 5/);
+    expect(checkPlanConfig({ ...cfg, formatCounts: { FEED: 7 } })).toMatch(/passam do total/);
+    expect(checkPlanConfig({ ...cfg, formatCounts: { FEED: 2 } })).toBeNull();
+    expect(planConfigSchema.safeParse({ ...cfg, formatCounts: { FEED: 2 } }).success).toBe(true);
+  });
+});

@@ -45,7 +45,7 @@ export interface Plan {
   createdAt: string; approvedAt?: string | null; approvedBy?: string | null;
 }
 
-export interface ContentBody { audience?: string; hook?: string; approach?: string; centralMessage?: string; cta?: string; rationale?: string; outline?: string[] }
+export interface ContentBody { audience?: string; hook?: string; approach?: string; centralMessage?: string; cta?: string; rationale?: string; outline?: string[]; caption?: string }
 export interface Copy {
   headline?: string; artText?: string; caption?: string; cta?: string; hashtags?: string[];
   slides?: { title: string; text: string; visual?: string }[];

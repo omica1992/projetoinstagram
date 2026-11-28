@@ -1,4 +1,4 @@
-import { distributeDates, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
+import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
 import type { Client, ClientFile, Content, ContentBody, Copy, Format, Funnel, PlanEvent, Preference, Reference, Skill, SkillVersion, Strategy } from "./model";
 
@@ -103,11 +103,20 @@ async function askJson<T>(sample: SampleFn, prompt: string, tier: Tier, signal?:
   return (await sample.json(prompt, { modelTier: tier, signal })) as T;
 }
 
+function formatPlanText(config: PlanConfig) {
+  const counts = definedCounts(config);
+  const fixed = config.formats.filter((f) => counts[f] !== undefined).map((f) => `${FORMAT_LABELS[f]} (${f}): exatamente ${counts[f]}`);
+  const free = config.formats.filter((f) => counts[f] === undefined).map((f) => `${FORMAT_LABELS[f]} (${f})`);
+  if (!fixed.length) return `Quantidade por formato: você decide a proporção mais adequada aos objetivos, usando todos os formatos permitidos.`;
+  return `Quantidade por formato: ${fixed.join("; ")}${free.length ? `; o restante distribua entre ${free.join(", ")}` : ""}.`;
+}
+
 export function configText(config: PlanConfig, year: number, month: number) {
   return [
     `Período: ${MONTH_LABELS[month - 1]} de ${year}`,
     `Quantidade de publicações: ${config.frequency}`,
     `Formatos permitidos: ${config.formats.join(", ")}`,
+    formatPlanText(config),
     `Funil: topo ${config.funnel.top}%, meio ${config.funnel.middle}%, fundo ${config.funnel.bottom}%`,
     `Objetivos: ${config.objectives.join(", ")}`,
     `Dias da semana para publicar (0=domingo): ${config.weekdays.join(", ")}`,
@@ -125,26 +134,36 @@ export function configText(config: PlanConfig, year: number, month: number) {
 
 export interface PlanItem {
   title: string; theme: string; date: string; format: Format; objective: string; funnelStage: Funnel; contentType: string;
-  audience: string; hook: string; approach: string; centralMessage: string; cta: string; rationale: string; outline: string[];
+  audience: string; hook: string; approach: string; centralMessage: string; cta: string; rationale: string; outline: string[]; caption: string;
 }
 
-const ITEM_SHAPE = `{"title": string, "theme": string, "date": "AAAA-MM-DD", "format": "FEED"|"CAROUSEL"|"REELS"|"STORIES"|"PHOTO", "objective": "ALCANCE"|"AUTORIDADE"|"ENGAJAMENTO"|"CONVERSAO", "funnelStage": "TOP"|"MIDDLE"|"BOTTOM", "contentType": "EDUCATIVO"|"INSTITUCIONAL"|"COMERCIAL"|"AUTORIDADE"|"RELACIONAMENTO", "audience": string, "hook": string, "approach": string, "centralMessage": string, "cta": string, "rationale": string, "outline": string[]}`;
+const ITEM_SHAPE = `{"title": string, "theme": string, "date": "AAAA-MM-DD", "format": "FEED"|"CAROUSEL"|"REELS"|"STORIES"|"PHOTO", "objective": "ALCANCE"|"AUTORIDADE"|"ENGAJAMENTO"|"CONVERSAO", "funnelStage": "TOP"|"MIDDLE"|"BOTTOM", "contentType": "EDUCATIVO"|"INSTITUCIONAL"|"COMERCIAL"|"AUTORIDADE"|"RELACIONAMENTO", "audience": string, "hook": string, "approach": string, "centralMessage": string, "cta": string, "rationale": string, "outline": string[], "caption": string (Legenda complementar: aprofunda, contextualiza ou conta a história por trás da peça e conduz ao CTA; NUNCA repete o texto que já está na arte, nos slides ou falado no vídeo; em stories, deixe vazio)}`;
 
 /** Regras garantidas por código: quantidade, formatos permitidos e datas no mês. */
 export function normalizeItems(items: PlanItem[], config: PlanConfig, year: number, month: number): PlanItem[] {
   const allowed = new Set<string>(config.formats);
-  const fallback = distributeDates(year, month, config.frequency, config.weekdays);
-  return items
+  const base = items
     .filter((it) => it && typeof it.title === "string")
     .slice(0, config.frequency)
     .map((it, i) => ({
       ...it,
       format: (allowed.has(it.format) ? it.format : config.formats[i % config.formats.length]) as Format,
       funnelStage: (["TOP", "MIDDLE", "BOTTOM"].includes(it.funnelStage) ? it.funnelStage : "TOP") as Funnel,
-      date: isDateInMonth(String(it.date), year, month) ? it.date : fallback[i],
+      date: String(it.date ?? ""),
       outline: Array.isArray(it.outline) ? it.outline.map(String) : [],
-    }))
-    .sort((a, b) => a.date.localeCompare(b.date));
+      caption: typeof it.caption === "string" ? it.caption : "",
+    }));
+  // Regras garantidas pelo sistema: quantidade por formato e no máximo 1 publicação por dia
+  return assignUniqueDates(enforceFormatCounts(base, config), config, year, month);
+}
+
+/** Para edições pontuais: se a data já tem outra pauta, devolve o dia livre mais próximo (ou null se não houver). */
+export function freeDateNear(date: string, taken: string[], config: PlanConfig, year: number, month: number): string | null {
+  const pool = eligibleDates(year, month, config.weekdays).filter((d) => !taken.includes(d));
+  if (!pool.length) return null;
+  if (isDateInMonth(date, year, month) && !taken.includes(date) && pool.includes(date)) return date;
+  const t = Date.parse((isDateInMonth(date, year, month) ? date : pool[0]) + "T00:00:00Z");
+  return pool.reduce((a, b) => (Math.abs(Date.parse(b + "T00:00:00Z") - t) < Math.abs(Date.parse(a + "T00:00:00Z") - t) ? b : a));
 }
 
 export interface PlanProgress { step: string; done: string[] }
@@ -179,6 +198,8 @@ export async function generatePlanWithClaude(params: {
   const brief = `${cfg}\n\n## Estratégia do mês\n${JSON.stringify(strategy)}\n\n## Datas do mês\n${events.map((e) => `- ${e.date}: ${e.title} — ${e.relevance ?? ""}`).join("\n") || "(nenhuma)"}`;
   const contentPrompt = (extra = "") =>
     `${GENERAL_RULES}\n\n${skillsText(skills, ["content-strategist"])}\n\n${ctx}\n\n## Tarefa\nVocê é o agente de CONTEÚDO. Crie o calendário editorial completo com exatamente ${config.frequency} pautas, ` +
+    `NO MÁXIMO 1 PUBLICAÇÃO POR DIA (nunca duas pautas na mesma data), usando só estas datas: ${eligibleDates(year, month, config.weekdays).join(", ")}. ` +
+    `Alterne os formatos ao longo do mês (evite o mesmo formato em dias seguidos), ` +
     `respeitando formatos, funil, dias da semana, datas e o histórico. Equilibre conteúdos educativos, institucionais, comerciais, de autoridade e de relacionamento.\n\n${brief}${extra}\n\n` +
     `Responda só com JSON: {"items":[${ITEM_SHAPE}]}`;
   let raw = await askJson<{ items: PlanItem[] }>(sample, contentPrompt(), tierFor(skills, ["content-strategist"], "complex"), signal);
@@ -209,7 +230,7 @@ export async function generatePlanWithClaude(params: {
 
 export const FIELD_LABELS = {
   title: "Título interno", theme: "Tema", hook: "Gancho principal", approach: "Abordagem criativa", centralMessage: "Mensagem central",
-  cta: "CTA", rationale: "Justificativa estratégica", audience: "Público-alvo", outline: "Estrutura",
+  cta: "CTA", rationale: "Justificativa estratégica", audience: "Público-alvo", outline: "Estrutura", caption: "Legenda complementar",
 } as const;
 export type EditableField = keyof typeof FIELD_LABELS;
 
@@ -260,7 +281,8 @@ export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge:
   const slugs = copySkillsFor(c.format);
   return askJson<Copy>(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { files: true })}\n\n## Tarefa\n` +
-    `Produza o conteúdo final desta pauta no formato ${c.format}. Siga o briefing; use imagens do banco do cliente quando fizer sentido (cite os ids em imageIds).` +
+    `Produza o conteúdo final desta pauta no formato ${c.format}. Siga o briefing; use imagens do banco do cliente quando fizer sentido (cite os ids em imageIds). ` +
+    `A legenda ("caption") é COMPLEMENTAR: Legenda complementar: aprofunda, contextualiza ou conta a história por trás da peça e conduz ao CTA; NUNCA repete o texto que já está na arte, nos slides ou falado no vídeo. Se o briefing já traz uma legenda, parta dela.` +
     (instruction ? `\nOrientação: ${instruction}` : "") +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, theme: c.theme, date: c.date, objective: c.objective, funnelStage: c.funnelStage, contentType: c.contentType, ...c.body })}` +
     (c.copy ? `\n\n## Versão atual (melhore a partir dela)\n${JSON.stringify(c.copy)}` : "") +
@@ -270,7 +292,7 @@ export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge:
 
 export async function reviewContent(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content) {
   return askJson<{ score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[] }>(sample,
-    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-reviewer"])}\n\n${clientContext(knowledge)}\n\n## Tarefa\nRevise este conteúdo antes da validação humana.\n\n` +
+    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-reviewer"])}\n\n${clientContext(knowledge)}\n\n## Tarefa\nRevise este conteúdo antes da validação humana. Verifique também se a legenda é complementar (aponte como problema se ela só repete o texto da arte, dos slides ou do vídeo).\n\n` +
     `${JSON.stringify({ title: c.title, format: c.format, briefing: c.body, copy: c.copy })}\n\n` +
     `Responda só com JSON: {"score": número 0-10, "approved": boolean, "issues":[{"severity":"blocking"|"suggestion","field": string, "problem": string, "fix": string}]}`,
     "quick");

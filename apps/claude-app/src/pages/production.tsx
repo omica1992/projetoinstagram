@@ -159,8 +159,10 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   onSaveCopy: (c: Content, copy: Copy, source: "AI" | "HUMAN", note: string) => Promise<void>; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>;
 }) {
   const { p, clients, skills, name } = useApp();
-  const [copy, setCopy] = useState<Copy>(c.copy ?? {});
-  useEffect(() => setCopy(c.copy ?? {}), [c.updatedAt]);
+  // A legenda complementar sugerida no planejamento já entra no conteúdo, pronta para editar
+  const initialCopy = (): Copy => ({ ...(c.body?.caption && c.format !== "STORIES" ? { caption: c.body.caption } : {}), ...(c.copy ?? {}) });
+  const [copy, setCopy] = useState<Copy>(initialCopy);
+  useEffect(() => setCopy(initialCopy()), [c.updatedAt]);
   const [busy, setBusy] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const [rejecting, setRejecting] = useState(false);
@@ -237,6 +239,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
               {b.cta && <><dt>CTA</dt><dd>{b.cta}</dd></>}
               {b.outline?.length ? <><dt>Estrutura</dt><dd>{b.outline.join(" → ")}</dd></> : null}
               {b.rationale && <><dt>Justificativa</dt><dd>{b.rationale}</dd></>}
+              {b.caption && !c.copy?.caption && <><dt>Legenda sugerida</dt><dd className="pre">{b.caption}</dd></>}
             </dl>
           </Card>
           <Card title="Conteúdo" actions={!ro && p.sample && <Button small variant={c.copy ? "secondary" : "primary"} busy={busy === "gen"} onClick={generate}>{c.copy ? "Gerar de novo" : "Gerar com Claude"}</Button>}>
@@ -287,7 +290,11 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
                   ))}
                 </div>
               )}
-              {c.format !== "STORIES" && ta("Legenda", copy.caption, (v) => setCopy({ ...copy, caption: v }), 5)}
+              {c.format !== "STORIES" && (
+                <Field label="Legenda complementar" id="cp-caption" hint="Não repete o texto da arte ou dos slides: aprofunda e conduz ao CTA">
+                  <textarea id="cp-caption" className="input" rows={5} disabled={ro} value={copy.caption ?? ""} onChange={(e) => setCopy({ ...copy, caption: e.target.value })} />
+                </Field>
+              )}
               <div className="grid-2">
                 <Field label="CTA" id="cp-cta"><input id="cp-cta" className="input" disabled={ro} value={copy.cta ?? ""} onChange={(e) => setCopy({ ...copy, cta: e.target.value })} /></Field>
                 <Field label="Hashtags" id="cp-tags"><input id="cp-tags" className="input" disabled={ro} value={(copy.hashtags ?? []).join(" ")} onChange={(e) => setCopy({ ...copy, hashtags: e.target.value.split(/\s+/).filter(Boolean) })} /></Field>

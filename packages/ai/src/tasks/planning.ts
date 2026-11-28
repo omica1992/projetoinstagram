@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma, type ContentFormat, type FunnelStage, type Prisma } from "@mibia/db";
 import {
-  assertCan, assertClientAccess, CONTENT_TYPES, distributeDates, FORMATS, FUNNEL_STAGES, funnelCounts, isDateInMonth,
+  assertCan, assertClientAccess, assignUniqueDates, CONTENT_TYPES, distributeDates, enforceFormatCounts, FORMATS, FUNNEL_STAGES, funnelCounts, isDateInMonth,
   MONTH_LABELS, OBJECTIVES, planConfigSchema, type ActorContext, type PlanConfig,
 } from "@mibia/core";
 import { runStructuredTask } from "../llm";
@@ -192,13 +192,12 @@ export function mockItems(clientName: string, config: PlanConfig, year: number, 
  */
 export function normalizeItems(items: PlanItem[], config: PlanConfig, year: number, month: number): PlanItem[] {
   const allowed = new Set(config.formats);
-  const fallbackDates = distributeDates(year, month, config.frequency, config.weekdays);
-  const out = items.slice(0, config.frequency).map((it, i) => ({
+  const base = items.slice(0, config.frequency).map((it, i) => ({
     ...it,
     format: allowed.has(it.format) ? it.format : config.formats[i % config.formats.length],
-    date: isDateInMonth(it.date, year, month) ? it.date : fallbackDates[i],
   }));
-  return out.sort((a, b) => a.date.localeCompare(b.date));
+  // Quantidade por formato e no máximo 1 publicação por dia (mesmas regras do app do Claude)
+  return assignUniqueDates(enforceFormatCounts(base, config), config, year, month);
 }
 
 // ─────────────────────────── Orquestração ───────────────────────────

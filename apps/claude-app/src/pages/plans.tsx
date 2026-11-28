@@ -1,9 +1,9 @@
 import {
   CONTENT_TYPE_LABELS, CONTENT_TYPES, daysInMonth, DEFAULT_PLAN_CONFIG, FORMAT_LABELS, FORMATS, FUNNEL_LABELS, FUNNEL_STAGES, MONTH_LABELS,
-  OBJECTIVE_LABELS, OBJECTIVES, checkPlanConfig, WEEKDAY_LABELS, type PlanConfig,
+  OBJECTIVE_LABELS, OBJECTIVES, checkDays, checkPlanConfig, definedCounts, WEEKDAY_LABELS, type PlanConfig,
 } from "@mibia/core/planning-base";
 import { useApp } from "../app";
-import { FIELD_LABELS, generatePlanWithClaude, normalizeItems, planChat, regenerateFields, type ChatOperation, type EditableField, type PlanItem, type PlanProgress } from "../lib/ai";
+import { FIELD_LABELS, freeDateNear, generatePlanWithClaude, normalizeItems, planChat, regenerateFields, type ChatOperation, type EditableField, type PlanItem, type PlanProgress } from "../lib/ai";
 import { audit, clean, newId, now } from "../lib/data";
 import { useKnowledge } from "../lib/knowledge";
 import type { Content, Plan } from "../lib/model";
@@ -22,13 +22,13 @@ export function toItem(c: Content): PlanItem & { id: string } {
   return {
     id: c.id, title: c.title, theme: c.theme ?? "", date: c.date ?? "", format: c.format, objective: c.objective ?? "ALCANCE",
     funnelStage: c.funnelStage ?? "TOP", contentType: c.contentType ?? "EDUCATIVO", audience: b.audience ?? "", hook: b.hook ?? "",
-    approach: b.approach ?? "", centralMessage: b.centralMessage ?? "", cta: b.cta ?? "", rationale: b.rationale ?? "", outline: b.outline ?? [],
+    approach: b.approach ?? "", centralMessage: b.centralMessage ?? "", cta: b.cta ?? "", rationale: b.rationale ?? "", outline: b.outline ?? [], caption: b.caption ?? "",
   };
 }
 
 /** Monta o documento de conteúdo a partir de uma pauta, guardando versão (nada é sobrescrito sem histórico). */
 export function itemToContent(item: PlanItem, base: Partial<Content>, by: string | null, source: "AI" | "HUMAN", note: string): Partial<Content> {
-  const body = { audience: item.audience, hook: item.hook, approach: item.approach, centralMessage: item.centralMessage, cta: item.cta, rationale: item.rationale, outline: item.outline };
+  const body = { audience: item.audience, hook: item.hook, approach: item.approach, centralMessage: item.centralMessage, cta: item.cta, rationale: item.rationale, outline: item.outline, caption: item.caption };
   const prev = base.versions ?? [];
   const n = (prev[prev.length - 1]?.n ?? 0) + 1;
   return {
@@ -91,8 +91,21 @@ function ConfigForm({ value, onChange, disabled }: { value: PlanConfig; onChange
           <div className="row wrap">{WEEKDAY_LABELS.map((d, i) => <label key={d} className="check-pill"><input type="checkbox" checked={value.weekdays.includes(i)} onChange={() => set("weekdays", toggle(value.weekdays, i).sort())} />{d}</label>)}</div>
         </div>
       </div>
-      <div className="field"><span className="label">Formatos</span>
+      <div className="field"><span className="label">Formatos e quantidade de cada</span>
         <div className="row wrap">{FORMATS.map((f) => <label key={f} className="check-pill"><input type="checkbox" checked={value.formats.includes(f)} onChange={() => set("formats", toggle(value.formats, f))} />{FORMAT_LABELS[f]}</label>)}</div>
+        {value.formats.length > 0 && (
+          <div className="row wrap" style={{ marginTop: 8 }}>
+            {value.formats.map((f) => (
+              <label key={f} className="row small">{FORMAT_LABELS[f]}
+                <input type="number" min={0} className="input input-tiny" aria-label={"Quantidade de " + FORMAT_LABELS[f]} placeholder="auto"
+                  value={value.formatCounts?.[f] ?? ""}
+                  onChange={(e) => { const v = e.target.value; const next = { ...(value.formatCounts ?? {}) }; if (v === "") delete next[f]; else next[f] = Math.max(0, Math.floor(Number(v))); set("formatCounts", next); }} />
+              </label>
+            ))}
+            <span className="small muted">{(() => { const c = definedCounts(value); const n = Object.values(c).reduce((a, b) => a + (b ?? 0), 0); return Object.keys(c).length ? `${n} de ${value.frequency} definidas${n < value.frequency ? "; o Claude distribui o resto" : ""}` : "Em branco: o Claude sugere a proporção"; })()}</span>
+          </div>
+        )}
+        <p className="hint">Sempre no máximo 1 publicação por dia, alternando os formatos ao longo do mês.</p>
       </div>
       <div className="field"><span className="label">Objetivos</span>
         <div className="row wrap">{OBJECTIVES.map((o) => <label key={o} className="check-pill"><input type="checkbox" checked={value.objectives.includes(o)} onChange={() => set("objectives", toggle(value.objectives, o))} />{OBJECTIVE_LABELS[o]}</label>)}</div>
@@ -120,7 +133,10 @@ function ConfigForm({ value, onChange, disabled }: { value: PlanConfig; onChange
   );
 }
 
-const validateConfig = checkPlanConfig;
+/** Valida a configuração; com o mês, confere também a regra de 1 publicação por dia. */
+function validateConfig(c: PlanConfig, year?: number, month?: number): string | null {
+  return checkPlanConfig(c) ?? (year && month ? checkDays(c, year, month) : null);
+}
 
 function NewPlanModal({ onClose }: { onClose: () => void }) {
   const { p, clients, plans, go } = useApp();
@@ -135,7 +151,7 @@ function NewPlanModal({ onClose }: { onClose: () => void }) {
     const [year, month] = period.split("-").map(Number);
     if (!clientId) return setError("Escolha o cliente.");
     if (!year || !month) return setError("Escolha o mês.");
-    const err = validateConfig(config); if (err) return setError(err);
+    const err = validateConfig(config, year, month); if (err) return setError(err);
     const dup = plans.data.find((x) => x.clientId === clientId && x.year === year && x.month === month);
     if (dup) return setError("Já existe planejamento deste cliente para este mês.");
     setBusy(true);
@@ -188,7 +204,7 @@ export function PlanDetail({ id }: { id: string }) {
   async function generate() {
     if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
     if (!k.knowledge) return;
-    const err = validateConfig(plan!.config); if (err) return toast.err(err);
+    const err = validateConfig(plan!.config, plan!.year, plan!.month); if (err) return toast.err(err);
     abort.current = new AbortController();
     setProgress({ step: "Preparando o contexto do cliente…", done: [] });
     try {
@@ -297,7 +313,7 @@ export function PlanDetail({ id }: { id: string }) {
           )}
         </div>
       </div>
-      {sel && k.knowledge && <ItemModal plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
+      {sel && k.knowledge && <ItemModal taken={items.filter((c) => c.id !== sel.id && c.date).map((c) => c.date!)} plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
     </div>
   );
 }
@@ -331,7 +347,7 @@ function ConfigEditor({ plan, onDone }: { plan: Plan; onDone: () => void }) {
   const [config, setConfig] = useState<PlanConfig>(plan.config);
   const [busy, setBusy] = useState(false);
   async function save() {
-    const err = validateConfig(config); if (err) return toast.err(err);
+    const err = validateConfig(config, plan.year, plan.month); if (err) return toast.err(err);
     setBusy(true);
     try { await p.db!.doc(`plans/${plan.id}`).update(clean({ config })); toast.ok("Configuração salva. Gere de novo para aplicar."); onDone(); }
     catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
@@ -339,7 +355,7 @@ function ConfigEditor({ plan, onDone }: { plan: Plan; onDone: () => void }) {
   return <div className="stack"><ConfigForm value={config} onChange={setConfig} /><div className="row"><Button variant="primary" busy={busy} onClick={save}>Salvar</Button><Button variant="ghost" onClick={onDone}>Cancelar</Button></div></div>;
 }
 
-function ItemModal({ plan, content, knowledge, editable, onClose }: { plan: Plan; content: Content; knowledge: NonNullable<ReturnType<typeof useKnowledge>["knowledge"]>; editable: boolean; onClose: () => void }) {
+function ItemModal({ plan, content, knowledge, editable, onClose, taken }: { taken: string[]; plan: Plan; content: Content; knowledge: NonNullable<ReturnType<typeof useKnowledge>["knowledge"]>; editable: boolean; onClose: () => void }) {
   const { p, skills } = useApp();
   const [item, setItem] = useState(() => toItem(content));
   const [busy, setBusy] = useState(false);
@@ -351,7 +367,8 @@ function ItemModal({ plan, content, knowledge, editable, onClose }: { plan: Plan
   async function save() {
     setBusy(true);
     try {
-      const [fixed] = normalizeItems([item], { ...plan.config, frequency: 1 }, plan.year, plan.month);
+      if (taken.includes(item.date)) { setBusy(false); return toast.err(`Já existe uma pauta em ${fmtDate(item.date)}. A regra é 1 publicação por dia: escolha outra data.`); }
+      const [fixed] = normalizeItems([item], { ...plan.config, frequency: 1, formatCounts: undefined }, plan.year, plan.month);
       await p.db!.doc(`contents/${content.id}`).update(clean(itemToContent(fixed, content, p.userId, "HUMAN", "Edição manual")));
       toast.ok("Pauta salva (nova versão).");
     } catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
@@ -384,6 +401,7 @@ function ItemModal({ plan, content, knowledge, editable, onClose }: { plan: Plan
             <Field label="Tipo" id="it-type"><select id="it-type" className="input" disabled={!editable} value={item.contentType} onChange={(e) => set("contentType", e.target.value)}>{CONTENT_TYPES.map((f) => <option key={f} value={f}>{CONTENT_TYPE_LABELS[f]}</option>)}</select></Field>
           </div>
           {area("hook", "Gancho principal")}{area("approach", "Abordagem criativa")}{area("centralMessage", "Mensagem central")}{area("cta", "CTA")}{area("audience", "Público-alvo")}{area("rationale", "Justificativa estratégica")}
+          {item.format !== "STORIES" && <Field label="Legenda complementar" id="it-caption" hint="Complementa a peça: não repete o texto da arte, dos slides ou do vídeo"><textarea id="it-caption" rows={4} className="input" disabled={!editable} value={item.caption} onChange={(e) => set("caption", e.target.value)} /></Field>}
           <Field label="Estrutura (slides, cenas ou telas — uma por linha)" id="it-outline"><textarea id="it-outline" rows={4} className="input" disabled={!editable} value={item.outline.join("\n")} onChange={(e) => set("outline", e.target.value.split("\n"))} /></Field>
           {editable && <div className="row"><Button variant="primary" busy={busy} onClick={save}>Salvar pauta</Button></div>}
         </div>
@@ -424,18 +442,28 @@ function PlanChat({ plan, items, knowledge }: { plan: Plan; items: Content[]; kn
       const r = await planChat(p.sample!, skills.data, knowledge, plan.config, plan.year, plan.month, items.map(toItem), next.slice(-12));
       const byId = new Map(items.map((c) => [c.id, c]));
       const applied: string[] = [];
+      const takenNow = items.map((c) => c.date ?? "").filter(Boolean);
+      const place = (date: string, selfId?: string) => {
+        const others = selfId ? takenNow.filter((_, i) => items[i].id !== selfId) : takenNow;
+        return freeDateNear(date, others, plan.config, plan.year, plan.month);
+      };
       for (const op of (r.operations ?? []) as ChatOperation[]) {
         // O sistema valida cada operação: só pautas deste planejamento, ainda em ideia
         if (op.action === "UPDATE" && op.id && byId.has(op.id) && op.changes) {
           const cur = byId.get(op.id)!;
-          const [fixed] = normalizeItems([{ ...toItem(cur), ...op.changes } as PlanItem], { ...plan.config, frequency: 1 }, plan.year, plan.month);
+          const [fixed] = normalizeItems([{ ...toItem(cur), ...op.changes } as PlanItem], { ...plan.config, frequency: 1, formatCounts: undefined }, plan.year, plan.month);
+          const d = place(fixed.date, op.id);
+          if (!d) { applied.push(`não mudei a data de "${cur.title}" (não há dia livre)`); fixed.date = cur.date ?? fixed.date; } else fixed.date = d;
           await p.db!.doc(`contents/${op.id}`).update(clean(itemToContent(fixed, cur, p.userId, "AI", `Chat: ${msg.slice(0, 80)}`)));
           applied.push(`atualizei "${cur.title}"`);
         } else if (op.action === "REMOVE" && op.id && byId.has(op.id)) {
           await p.db!.doc(`contents/${op.id}`).update({ status: "ARCHIVED", updatedAt: now() });
           applied.push(`removi "${byId.get(op.id)!.title}"`);
         } else if (op.action === "ADD" && op.item?.title) {
-          const [fixed] = normalizeItems([op.item], { ...plan.config, frequency: 1 }, plan.year, plan.month);
+          const [fixed] = normalizeItems([op.item], { ...plan.config, frequency: 1, formatCounts: undefined }, plan.year, plan.month);
+          const d = place(fixed.date);
+          if (!d) { applied.push(`não adicionei "${fixed.title}": não há dia livre no mês (máximo 1 por dia)`); continue; }
+          fixed.date = d; takenNow.push(d);
           await p.db!.doc(`contents/${newId()}`).set(clean(itemToContent(fixed, { clientId: plan.clientId, planId: plan.id, status: "IDEA", position: 999, priority: "MEDIUM", createdAt: now(), comments: [], approvals: [] }, p.userId, "AI", `Chat: ${msg.slice(0, 80)}`)));
           applied.push(`adicionei "${fixed.title}"`);
         }
