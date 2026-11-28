@@ -89,7 +89,9 @@
   const assets = { upload: async (blob, opts = {}) => {
     const type = opts.type || blob.type;
     if (!type) throw { code: "invalid_request", message: "tipo vazio" };
-    if (!ACCEPTED.test(type)) throw { code: "unsupported_type", message: "tipo não aceito: " + type }; const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, url); return { id, url, sizeBytes: blob.size, contentType: blob.type }; }, list: async () => ({ assets: [], usage: {} }), delete: async () => ({}) };
+    if (!ACCEPTED.test(type)) throw { code: "unsupported_type", message: "tipo não aceito: " + type }; const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, { url, size: blob.size }); window.__uploads = (window.__uploads || []).concat([{ id, size: blob.size, type }]); return { id, url, sizeBytes: blob.size, contentType: blob.type }; },
+    list: async () => { const v = [...blobs.values()]; return { assets: [], usage: { files: v.length, bytes: v.reduce((a, b) => a + b.size, 0), maxFiles: 1000, maxBytes: 50 * 1024 * 1024 } }; },
+    delete: async (id) => { blobs.delete(id); window.__deleted = (window.__deleted || []).concat([id]); return {}; } };
   const user = { id: async () => "u-teste", isOwner: async () => true, canEdit: async () => true, can: async () => true, me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste" };
   window.__store = store;
   const downloads = { save: async (req) => { window.__downloads = (window.__downloads || []).concat([{ filename: req.filename, size: req.data.size ?? req.data.byteLength ?? req.data.length, type: req.data.type }]); return { ok: true }; } };

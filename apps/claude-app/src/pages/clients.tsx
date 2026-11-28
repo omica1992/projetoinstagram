@@ -3,6 +3,7 @@ import { readFontMeta, WEIGHT_NAMES, weightLabel, type FontMeta } from "../lib/f
 import { fontFileMeta } from "../lib/design";
 import { analyzeImage, extractBrandFromManual, summarizeDocument, type ExtractedBrand } from "../lib/ai";
 import { audit, clean, newId, now } from "../lib/data";
+import { formatSize, optimizeImage } from "../lib/files";
 import { ANALYZABLE, assetErrorMessage, DOC_TYPES, DOCX_TYPE, extractText, fileType, formatBytes, IMAGE_TYPES, imageSize, renderPdfPages, uploadAsset } from "../lib/files";
 import { useKnowledge } from "../lib/knowledge";
 import type { Brand, BrandColor, Client, ClientFile, FileKind, Profile, Reference } from "../lib/model";
@@ -470,6 +471,7 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
   const { p } = useApp();
   const [kind, setKind] = useState<FileKind>(kinds[0].value);
   const [tags, setTags] = useState("");
+  const [optimize, setOptimize] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (!p.canWrite) return null;
@@ -477,10 +479,14 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
   async function onFiles(list: FileList | null) {
     if (!list?.length) return;
     setBusy(true); setError("");
-    let ok = 0;
-    for (const file of Array.from(list)) {
+    let ok = 0, saved = 0;
+    for (const original of Array.from(list)) {
       try {
         const isDoc = kind === "DOCUMENT";
+        // Imagens são otimizadas antes de guardar (economiza espaço sem perder qualidade para posts)
+        const opt = optimize && kind !== "FONT" && !isDoc ? await optimizeImage(original, kind === "IMAGE" ? 2160 : 2000) : null;
+        const file = opt?.file ?? original;
+        if (opt?.changed) saved += opt.before - opt.after;
         const type = fileType(file);
         if (isDoc && !DOC_TYPES.includes(type)) throw new Error(`"${file.name}": envie PDF, Word (.docx) ou texto. Planilhas e apresentações: exporte em PDF.`);
         if (kind === "IMAGE" && !IMAGE_TYPES.includes(type)) throw new Error(`"${file.name}" não é uma imagem aceita (JPG, PNG, GIF, WEBP, SVG).`);
@@ -498,19 +504,20 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
         const analyzable = ANALYZABLE.includes(type) && kind !== "FONT";
         const font = kind === "FONT" ? await readFontMeta(file, file.name) : null;
         await p.db!.doc(`clients/${client.id}/files/${fid}`).set(clean({
-          kind, title: file.name.replace(/\.[^.]+$/, ""), assetId: up?.id ?? "", url: up?.url ?? "", mimeType: type, size: file.size,
+          kind, title: original.name.replace(/\.[^.]+$/, ""), assetId: up?.id ?? "", url: up?.url ?? "", mimeType: type, size: file.size,
           width: dims?.width, height: dims?.height, tags: toList(tags).map((t) => t.toLowerCase()), aiTags: [],
           aiStatus: isDoc ? (hasText ? "PENDING" : "SKIPPED") : analyzable ? "PENDING" : "SKIPPED", favorite: false, folder: folder || undefined, hasText, createdAt: now(), createdBy: p.userId,
           fontFamily: font?.family, fontWeight: font?.weight, fontStyle: font?.style,
         }));
         ok++;
       } catch (e) {
-        setError(assetErrorMessage(e, `"${file.name}"`) ?? (e instanceof Error && e.message ? e.message : dbErrorMessage(e)));
+        setError(assetErrorMessage(e, `"${original.name}"`) ?? (e instanceof Error && e.message ? e.message : dbErrorMessage(e)));
       }
     }
     if (ok) {
       await audit(p.db, p.userId, "file.upload", "File", `${ok} arquivo(s) enviados para "${client.name}"`, { clientId: client.id });
-      toast.ok(`${ok} arquivo(s) enviados.${kind === "DOCUMENT" ? " Use “Resumir com Claude” para colocá-los no contexto." : ""}`);
+      toast.ok(`${ok} arquivo(s) enviados.${saved > 0 ? ` Otimização economizou ${formatSize(saved)}.` : ""}${kind === "DOCUMENT" ? " Use “Resumir com Claude” para colocá-los no contexto." : ""}`);
+      storageChanged();
     }
     setBusy(false);
   }
@@ -524,6 +531,7 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
           </select>
         )}
         {kind !== "DOCUMENT" && kind !== "FONT" && <input className="input" aria-label="Tags" placeholder="Tags (opcional): produto, equipe, fachada" value={tags} onChange={(e) => setTags(e.target.value)} />}
+        {kind !== "DOCUMENT" && kind !== "FONT" && <label className="check small" title="Reduz para até 2160 px e recomprime: economiza espaço sem perder qualidade para posts"><input type="checkbox" checked={optimize} onChange={(e) => setOptimize(e.target.checked)} /> Otimizar imagens</label>}
         <label className={"btn btn-primary" + (busy ? " is-busy" : "")}>
           {busy ? "Enviando…" : "Escolher arquivos"}
           <input type="file" multiple accept={accept} hidden disabled={busy} onChange={(e) => { void onFiles(e.target.files); e.target.value = ""; }} />
@@ -533,10 +541,35 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
   );
 }
 
+/** Avisa o medidor de armazenamento para recarregar. */
+function storageChanged() { window.dispatchEvent(new Event("mibia-storage")); }
+
+/** Uso do espaço de arquivos desta página (limite do claude.ai por artifact). */
+export function StorageMeter() {
+  const { p } = useApp();
+  const [u, setU] = useState<{ files: number; bytes: number; maxFiles: number; maxBytes: number } | null>(null);
+  React.useEffect(() => {
+    const load = () => p.assets?.list().then((r) => setU(r.usage)).catch(() => setU(null));
+    load();
+    window.addEventListener("mibia-storage", load);
+    return () => window.removeEventListener("mibia-storage", load);
+  }, [p.assets]);
+  if (!u || !u.maxBytes) return null;
+  const pct = Math.min(100, Math.max(u.bytes / u.maxBytes, u.maxFiles ? u.files / u.maxFiles : 0) * 100);
+  return (
+    <div className="storage" title="Espaço de arquivos desta página no claude.ai">
+      <div className="row between small"><span>Armazenamento</span><span className={pct > 85 ? "text-bad" : "muted"}>{formatSize(u.bytes)} de {formatSize(u.maxBytes)}{u.maxFiles ? ` · ${u.files}/${u.maxFiles} arquivos` : ""}</span></div>
+      <div className="meter" role="meter" aria-label="Uso do armazenamento" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><span style={{ width: pct + "%" }} className={pct > 85 ? "meter-bad" : pct > 65 ? "meter-warn" : ""} /></div>
+      {pct > 85 && <p className="tiny text-bad">Quase cheio: otimize as imagens (selecione e use “Otimizar”), exclua as que não usa ou mova o acervo bruto para o Google Drive.</p>}
+    </div>
+  );
+}
+
 async function deleteFile(p: ReturnType<typeof useApp>["p"], client: Client, file: ClientFile) {
   await p.db!.doc(`clients/${client.id}/files/${file.id}`).delete();
   if (file.kind === "DOCUMENT") await p.db!.doc(`clients/${client.id}/texts/${file.id}`).delete().catch(() => {});
   if (file.assetId) await p.assets?.delete(file.assetId).catch(() => {});
+  storageChanged();
 }
 
 function FileCard({ client, file, contain, onAnalyze, selected, onToggle, folders, showFolder }: { client: Client; file: ClientFile; contain?: boolean; onAnalyze?: () => void; selected?: boolean; onToggle?: () => void; folders?: string[]; showFolder?: boolean }) {
@@ -679,6 +712,24 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
     await bulk("tag", `Tags adicionadas (${add.join(", ")})`, (f) => fileRef(f).update({ tags: Array.from(new Set([...(f.tags ?? []), ...add])) }));
     setBulkTags("");
   }
+  /** Recomprime imagens já guardadas: envia a versão otimizada e apaga a original. */
+  async function optimizeSelected() {
+    let saved = 0;
+    await bulk("optimize", "Otimizadas", async (f) => {
+      if (!["image/jpeg", "image/png", "image/webp"].includes(f.mimeType) || !p.assets) return;
+      const blob = await (await fetch(f.url)).blob();
+      const ext = f.mimeType === "image/png" ? "png" : f.mimeType === "image/webp" ? "webp" : "jpg";
+      const r = await optimizeImage(new File([blob], `${f.title}.${ext}`, { type: f.mimeType }), f.kind === "IMAGE" ? 2160 : 2000);
+      if (!r.changed) return;
+      const up = await p.assets.upload(r.file, { type: r.file.type });
+      const dims = await imageSize(r.file);
+      await fileRef(f).update(clean({ assetId: up.id, url: up.url, mimeType: r.file.type, size: r.file.size, width: dims?.width, height: dims?.height }));
+      if (f.assetId) await p.assets.delete(f.assetId).catch(() => {});
+      saved += r.before - r.after;
+    });
+    toast.ok(saved > 0 ? `Espaço liberado: ${formatSize(saved)}.` : "As imagens selecionadas já estavam otimizadas.");
+    storageChanged();
+  }
   async function removeTags() {
     const rm = toList(bulkTags).map((t) => t.toLowerCase());
     if (!rm.length) return toast.err("Escreva as tags a remover.");
@@ -705,6 +756,7 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
 
   return (
     <div className="stack">
+      <StorageMeter />
       <Card title="Enviar imagens e vídeos" sub="O Claude descreve cada imagem e gera tags de pessoas, produtos e ambientes, usadas na busca e na criação dos conteúdos.">
         {folder && <p className="small" style={{ marginBottom: 6 }}>Os arquivos vão para a pasta <strong>📁 {folder}</strong>.</p>}
         <Uploader client={client} kinds={[{ value: "IMAGE", label: "Imagem" }, { value: "VIDEO", label: "Vídeo" }]} accept="image/*,video/mp4,video/quicktime,video/webm" folder={folder || undefined} />
@@ -755,6 +807,7 @@ function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
             <Button small variant="primary" busy={bulkBusy === "tag"} disabled={Boolean(bulkBusy)} onClick={addTags}>Etiquetar</Button>
             <Button small busy={bulkBusy === "untag"} disabled={Boolean(bulkBusy)} onClick={removeTags}>Remover tags</Button>
           </span>
+          <Button small busy={bulkBusy === "optimize"} disabled={Boolean(bulkBusy)} onClick={optimizeSelected} title="Reduz o tamanho dos arquivos para liberar espaço">Otimizar</Button>
           <Button small disabled={Boolean(bulkBusy)} onClick={() => bulk("fav", "Favoritadas", (f) => fileRef(f).update({ favorite: true }))}>★ Favoritar</Button>
           <Button small variant="ghost" disabled={Boolean(bulkBusy)} onClick={() => bulk("unfav", "Desfavoritadas", (f) => fileRef(f).update({ favorite: false }))}>Tirar dos favoritos</Button>
           {p.sample && sel.some((f) => ANALYZABLE.includes(f.mimeType)) && <Button small busy={Boolean(running)} disabled={Boolean(bulkBusy) || Boolean(running)} onClick={() => analyze(sel.filter((f) => ANALYZABLE.includes(f.mimeType)))}>{running ?? "Analisar com Claude"}</Button>}

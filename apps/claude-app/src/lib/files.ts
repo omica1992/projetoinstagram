@@ -103,3 +103,42 @@ export function formatBytes(n: number) {
   if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`;
   return `${(n / 1024 ** 2).toFixed(1)} MB`;
 }
+
+export function formatSize(bytes: number) {
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1).replace(".", ",") + " GB";
+  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1).replace(".", ",") + " MB";
+  return Math.max(1, Math.round(bytes / 1024)) + " KB";
+}
+
+/**
+ * Otimiza uma imagem antes de guardar: reduz para no máximo `maxSide` px no lado maior (2160 px = 2× o feed do Instagram,
+ * sobra qualidade para recortes) e recomprime. Fotos viram JPEG de alta qualidade; imagens com transparência (logos,
+ * recortes) continuam PNG. Só troca se o resultado ficar menor. GIF e SVG não são alterados.
+ */
+export async function optimizeImage(file: File, maxSide = 2160): Promise<{ file: File; before: number; after: number; changed: boolean }> {
+  const type = fileType(file);
+  const same = { file, before: file.size, after: file.size, changed: false };
+  if (!["image/jpeg", "image/png", "image/webp"].includes(type)) return same;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(img, 0, 0, w, h);
+    let transparent = false;
+    if (type !== "image/jpeg") {
+      const px = ctx.getImageData(0, 0, w, h).data;
+      for (let i = 3; i < px.length; i += 4 * 7) if (px[i] < 250) { transparent = true; break; }
+    }
+    const outType = transparent ? "image/png" : "image/jpeg";
+    if (!transparent) { // JPEG não tem transparência: fundo branco por segurança
+      ctx.globalCompositeOperation = "destination-over"; ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0, 0, w, h);
+    }
+    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, outType, 0.86));
+    if (!blob || blob.size >= file.size * 0.95) return same;
+    const name = file.name.replace(/\.[^.]+$/, "") + (outType === "image/png" ? ".png" : ".jpg");
+    return { file: new File([blob], name, { type: outType }), before: file.size, after: blob.size, changed: true };
+  } catch { return same; } finally { URL.revokeObjectURL(url); }
+}

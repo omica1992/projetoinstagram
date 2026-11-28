@@ -4,6 +4,7 @@ import type { AuditEntry } from "../lib/model";
 import { Card, ConfirmButton, Loading, toast } from "../ui/kit";
 import { fmtDateTime } from "../ui/kit";
 import { dbErrorMessage } from "../lib/platform";
+import { StorageMeter } from "./clients";
 
 export function SettingsPage() {
   const { p, name } = useApp();
@@ -34,8 +35,9 @@ export function SettingsPage() {
             <li>Nada roda sozinho em segundo plano: alertas são calculados quando o painel é aberto; análises e gerações acontecem quando alguém pede.</li>
             <li>Publicação nas redes, coleta de métricas e edição de vídeo exigem um servidor e ficam fora desta versão.</li>
             <li>Um cliente com acesso só ao próprio conteúdo precisa de uma página separada.</li>
-            <li>Arquivos de até 20 MB.</li>
+            <li>Arquivos de até 20 MB; imagens são otimizadas no envio para render mais espaço.</li>
           </ul>
+          <div style={{ marginTop: 10 }}><StorageMeter /></div>
         </Card>
       </div>
       <Card title="Registro de atividades" sub="Quem criou, aprovou, rejeitou e o que foi pedido ao Claude" actions={p.canAdmin && log.data.length > 1000 && <ConfirmButton small label="Limpar antigos" question="Manter só os 1.000 mais recentes?" confirmLabel="Limpar" onConfirm={prune} />}>
