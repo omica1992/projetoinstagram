@@ -106,6 +106,7 @@
     F("img0000000002", "equipe reunião.png", "rootBeleg1234", "image/png", { fileSize: "5200000", fileExtension: "png" }),
     F("img0000000003", "produto destaque.png", "subFotos12345", "image/png", { fileSize: "2100000", fileExtension: "png" }),
     F("doc0000000001", "contrato.pdf", "rootBeleg1234", "application/pdf"),
+    F("imgGrande0001", "THA07274.jpg", "rootBeleg1234", "image/jpeg", { fileSize: "15703413", fileExtension: "jpg" }),
     F("pastaEquipe01", "Equipe", "rootBeleg1234", "application/vnd.google-apps.folder"),
     F("img0000000004", "joao.jpg", "pastaEquipe01", "image/jpeg", { fileSize: "1800000", fileExtension: "jpg" }),
   ];
@@ -126,7 +127,7 @@
         return { content: [], payload: { files: list } };
       }
       if (tool === "get_file_metadata") { const f = driveFiles.find((x) => x.id === input.fileId); if (!f) throw { code: "tool_error", message: "not found" }; return { content: [], payload: f }; }
-      if (tool === "download_file_content") { const f = driveFiles.find((x) => x.id === input.fileId); return { content: [{ type: "image", data: png(), mimeType: "image/png" }, { type: "text", text: JSON.stringify({ id: f.id, title: f.title, mimeType: f.mimeType, content: "(file sent separately)" }) }], payload: { id: f.id, title: f.title, mimeType: f.mimeType, content: "(file sent separately)" } }; }
+      if (tool === "download_file_content") { const f = driveFiles.find((x) => x.id === input.fileId); if (Number(f.fileSize) > 10485760) throw { code: "tool_error", message: "File too large for download, over limit of 10 MB." }; return { content: [{ type: "image", data: png(), mimeType: "image/png" }, { type: "text", text: JSON.stringify({ id: f.id, title: f.title, mimeType: f.mimeType, content: "(file sent separately)" }) }], payload: { id: f.id, title: f.title, mimeType: f.mimeType, content: "(file sent separately)" } }; }
       throw { code: "not_in_manifest", message: tool };
     },
   };

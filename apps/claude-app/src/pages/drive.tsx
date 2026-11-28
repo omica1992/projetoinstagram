@@ -2,7 +2,7 @@ import { useApp } from "../app";
 import { audit, clean, newId, now } from "../lib/data";
 
 const toList = (v: string) => v.split(/[\n,;]/).map((x) => x.trim()).filter(Boolean);
-import { downloadImage, driveErrorMessage, findFolders, findImagesFor, folderInfo, isFolder, isImage, keywordsFrom, listFolder, parseFolderId, searchImages, type DriveItem } from "../lib/drive";
+import { tooBig, downloadImage, driveErrorMessage, findFolders, findImagesFor, folderInfo, isFolder, isImage, keywordsFrom, listFolder, parseFolderId, searchImages, type DriveItem } from "../lib/drive";
 import { formatSize, imageSize, optimizeImage, uploadAsset, assetErrorMessage } from "../lib/files";
 import type { Client, ClientFile } from "../lib/model";
 import { dbErrorMessage } from "../lib/platform";
@@ -130,7 +130,7 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
   async function loadPreviews() {
     if (!p.mcp) return;
     setBusy("prev");
-    const todo = images.filter((f) => !previews[f.id] && Number(f.fileSize ?? 0) < 8 * 1024 * 1024).slice(0, 24);
+    const todo = images.filter((f) => !previews[f.id] && !tooBig(f)).slice(0, 24);
     for (const [i, f] of todo.entries()) {
       setBusy(`prev ${i + 1}/${todo.length}`);
       try { const file = await downloadImage(p.mcp, f); const small = await optimizeImage(file, 360); setPreviews((x) => ({ ...x, [f.id]: URL.createObjectURL(small.file) })); }
@@ -161,7 +161,8 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
     window.dispatchEvent(new Event("mibia-storage"));
     setSel(new Set()); setBusy(null);
   }
-  const selectable = images.filter((f) => !imported.has(f.id));
+  const selectable = images.filter((f) => !imported.has(f.id) && !tooBig(f));
+  const bigCount = images.filter(tooBig).length;
   const allSel = selectable.length > 0 && selectable.every((f) => sel.has(f.id));
 
   return (
@@ -197,15 +198,21 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
                   <label key={f.id} className={cx("drive-item", sel.has(f.id) && "drive-item-sel", done && "drive-item-done")}>
                     <div className="drive-thumb">{previews[f.id] ? <img src={previews[f.id]} alt={f.title} /> : <span aria-hidden>🖼</span>}</div>
                     <span className="row" style={{ gap: 6 }}>
-                      {p.canWrite && !done && <input type="checkbox" aria-label={`Selecionar ${f.title} do Drive`} checked={sel.has(f.id)} onChange={() => { const n = new Set(sel); n.has(f.id) ? n.delete(f.id) : n.add(f.id); setSel(n); }} />}
+                      {p.canWrite && !done && !tooBig(f) && <input type="checkbox" aria-label={`Selecionar ${f.title} do Drive`} checked={sel.has(f.id)} onChange={() => { const n = new Set(sel); n.has(f.id) ? n.delete(f.id) : n.add(f.id); setSel(n); }} />}
                       <span className="truncate small" title={f.title}>{f.title}</span>
                     </span>
-                    <span className="tiny muted">{f.fileSize ? formatSize(Number(f.fileSize)) : ""}{done ? " · ✓ no banco" : ""}{f.viewUrl && <> · <a href={f.viewUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>abrir</a></>}</span>
+                    <span className={tooBig(f) ? "tiny text-warn" : "tiny muted"}>{f.fileSize ? formatSize(Number(f.fileSize)) : ""}{tooBig(f) ? " · acima de 10 MB" : ""}{done ? " · ✓ no banco" : ""}{f.viewUrl && <> · <a href={f.viewUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>abrir</a></>}</span>
                   </label>
                 );
               })}
             </div>
           </>
+        )}
+        {bigCount > 0 && (
+          <Notice tone="warn">
+            {bigCount} foto(s) aqui têm mais de 10 MB, o limite de download do conector do Google Drive, e não podem ser importadas por este caminho.
+            Para usá-las: envie versões mais leves para o Drive (por exemplo, exportadas a 2160 px, até ~3 MB), ou baixe no computador e suba em “Escolher arquivos” logo acima — o app reduz cada foto para ~0,5 MB no envio.
+          </Notice>
         )}
         {next && <Button small variant="ghost" busy={loading} onClick={() => load(true)}>Carregar mais</Button>}
         {p.canWrite && sel.size > 0 && (
@@ -275,8 +282,18 @@ export async function bringDriveImages(
   const byDrive = new Map(k.files.filter((f) => f.driveFileId).map((f) => [f.driveFileId!, f]));
   const named = (await Promise.all(kws.map((w) => findImagesFor(p.mcp!, root.id, w, 8).catch(() => [] as DriveItem[])))).flat();
   let all: DriveItem[] = [];
-  try { all = (await searchImages(p.mcp, root.id, "")).files; } catch (e) { throw new Error(driveErrorMessage(e)); }
-  const fresh = (list: DriveItem[]) => list.filter((f) => isImage(f) && !byDrive.has(f.id) && Number(f.fileSize ?? 0) < 25 * 1024 * 1024);
+  // Percorre algumas páginas: fotos acima de 10 MB não podem ser baixadas pelo conector, então juntamos as que cabem
+  try {
+    let token: string | undefined;
+    for (let page = 0; page < 4; page++) {
+      const r = await searchImages(p.mcp, root.id, "", token);
+      all.push(...r.files);
+      token = r.next;
+      if (!token || all.filter((f) => isImage(f) && !tooBig(f) && !byDrive.has(f.id)).length >= 12) break;
+    }
+  } catch (e) { throw new Error(driveErrorMessage(e)); }
+  const fresh = (list: DriveItem[]) => list.filter((f) => isImage(f) && !byDrive.has(f.id) && !tooBig(f));
+  const bigOnes = all.filter((f) => isImage(f) && tooBig(f)).length;
   // Candidatas: primeiro as que o nome/pasta casam com o pedido; depois uma amostra espalhada da pasta
   const pool = fresh(all);
   const step = Math.max(1, Math.floor(pool.length / 6));
@@ -286,7 +303,11 @@ export async function bringDriveImages(
   const maxLook = Math.min(6, Math.max(0, (caps?.images?.maxCount ?? 0)));
   if (!maxLook) return { ...none, note: "(Esta visualização não permite o Claude ver imagens; importe as fotos do Drive pelo Banco de imagens.)" };
   const candidates = [...fresh(named), ...spread].filter((f) => !seen.has(f.id) && seen.add(f.id)).slice(0, maxLook);
-  if (!candidates.length && !bankPhotos.length) return { ...none, note: "(Nenhuma foto encontrada na pasta do Drive do cliente.)" };
+  if (!candidates.length) {
+    if (bigOnes) return { ...none, note: `(As ${bigOnes} foto(s) da pasta do Drive têm mais de 10 MB, o limite do conector do Google Drive. Envie versões menores para o Drive ou suba as fotos direto no Banco de imagens — o app otimiza no envio.)` };
+    if (!bankPhotos.length) return { ...none, note: "(Nenhuma foto encontrada na pasta do Drive do cliente.)" };
+    return none;
+  }
 
   // Baixa as candidatas e gera prévias para o Claude olhar
   const got: { f: DriveItem; file: File; prev: Blob }[] = [];

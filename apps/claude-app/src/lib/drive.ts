@@ -11,6 +11,9 @@ export interface DriveItem {
 }
 export interface DriveFolderLink { id: string; name: string; url: string }
 
+/** O conector do Google Drive só baixa arquivos de até 10 MB. */
+export const DRIVE_MAX_BYTES = 10_000_000;
+export const tooBig = (f: DriveItem) => Number(f.fileSize ?? 0) > DRIVE_MAX_BYTES;
 export const isFolder = (f: DriveItem) => f.mimeType === "application/vnd.google-apps.folder";
 export const isImage = (f: DriveItem) => /^image\/(jpeg|png|webp|gif)$/.test(f.mimeType);
 export const folderUrl = (id: string) => `https://drive.google.com/drive/folders/${id}`;
