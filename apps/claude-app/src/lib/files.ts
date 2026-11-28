@@ -2,16 +2,46 @@ import type { AssetsApi } from "./platform";
 
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml"];
 export const ANALYZABLE = ["image/jpeg", "image/png", "image/gif", "image/webp"];
-export const DOC_TYPES = [
-  "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "text/plain", "text/markdown", "text/csv",
-];
+export const DOC_TYPES = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain", "text/markdown", "text/csv"];
 export const MAX_BYTES = 20 * 1024 * 1024;
+
+export const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/** Tipo correto do arquivo pela extensão. Fontes e textos costumam chegar sem tipo (ou com um tipo antigo),
+ *  e o armazenamento do claude.ai recusa o envio sem o tipo exato. */
+const BY_EXT: Record<string, string> = {
+  ttf: "font/ttf", otf: "font/otf", woff: "font/woff", woff2: "font/woff2",
+  txt: "text/plain", md: "text/markdown", csv: "text/csv", pdf: "application/pdf",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
+  mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", docx: DOCX_TYPE,
+};
+export function fileType(file: File): string {
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  if (BY_EXT[ext]) return BY_EXT[ext];
+  return (file.type || "application/octet-stream").split(";")[0].trim();
+}
+
+/** Formatos que o armazenamento do claude.ai aceita guardar (Word não é aceito: guardamos só o texto). */
+export function canStore(type: string) {
+  return /^(image|video|font)\//.test(type) || type === "application/pdf" || ["text/plain", "text/markdown", "text/csv"].includes(type);
+}
 
 export async function uploadAsset(assets: AssetsApi, file: File) {
   if (file.size > MAX_BYTES) throw new Error(`"${file.name}" passa de 20 MB.`);
-  return assets.upload(file);
+  const type = fileType(file);
+  if (!canStore(type)) throw new Error(`"${file.name}": este formato não pode ser guardado.`);
+  return assets.upload(file, { type });
+}
+
+/** Mensagens para recusas do armazenamento de arquivos. */
+export function assetErrorMessage(e: unknown, name = "o arquivo"): string | null {
+  const code = (e as { code?: string })?.code;
+  if (code === "unsupported_type") return `O formato de ${name} não é aceito pelo armazenamento do claude.ai.`;
+  if (code === "too_large") return `${name} é grande demais.`;
+  if (code === "quota_or_state") return "O espaço de arquivos desta página acabou (ou ela não aceita envios agora). Apague arquivos antigos e tente de novo.";
+  if (code === "not_uploader" || code === "not_granted") return "Só Editores desta página podem enviar arquivos.";
+  if (code === "rate_limited") return "Muitos envios seguidos. Aguarde alguns segundos.";
+  return null;
 }
 
 export function imageSize(file: File): Promise<{ width: number; height: number } | null> {

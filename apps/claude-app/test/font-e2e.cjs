@@ -1,0 +1,32 @@
+const { chromium } = require("playwright");
+const fs = require("fs");
+(async () => {
+  const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1300, height: 900 } });
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("http://localhost:8090/harness.html"); await page.getByText("Painel da operação").waitFor();
+  await page.evaluate(async () => { const db = await window.claude.use("db"); await db.doc("clients/c1").set({ name: "Padaria", status: "ACTIVE", profile: {}, brand: { colors: [] }, createdAt: "2026-01-01" }); });
+  await page.evaluate(() => (location.hash = "cliente-c1"));
+  await page.click("button[role=tab]:has-text('Identidade visual')");
+  const buf = fs.readFileSync("/tmp/claude-0/e2e/fonte-marca.ttf");
+  const input = page.locator("section", { hasText: "Arquivos de fonte" }).locator("input[type=file]");
+  if (await page.locator("section", { hasText: "Arquivos de fonte" }).locator("input[aria-label='Tags']").count()) throw new Error("campo de tags não deveria aparecer para fontes");
+  await input.setInputFiles({ name: "Marca-Regular.ttf", mimeType: "", buffer: buf });
+  await page.locator(".font-row", { hasText: "Marca-Regular" }).waitFor({ timeout: 10000 });
+  console.log("✓ fonte .ttf sem tipo (como chega do Windows/Mac) salva");
+  await input.setInputFiles({ name: "Marca-Bold.otf", mimeType: "application/x-font-otf", buffer: buf });
+  await page.locator(".font-row", { hasText: "Marca-Bold" }).waitFor({ timeout: 10000 });
+  console.log("✓ fonte .otf com tipo antigo salva");
+  const types = await page.evaluate(() => [...window.__store.entries()].filter(([k]) => k.includes("/files/")).map(([, v]) => v.mimeType));
+  if (types.join(",") !== "font/ttf,font/otf" && types.sort().join(",") !== "font/otf,font/ttf") throw new Error("tipos gravados: " + types);
+  console.log("✓ tipos gravados corretos:", types.join(", "));
+  await input.setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: buf });
+  await page.getByText(/não é um arquivo de fonte/).waitFor();
+  console.log("✓ arquivo que não é fonte recusado com mensagem clara");
+  // Documento Word: só o texto é guardado (o claude.ai não aceita .docx)
+  await page.click("button[role=tab]:has-text('Documentos')");
+  await page.locator("input[type=file]").setInputFiles({ name: "manual.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from("não é um docx de verdade") });
+  await page.getByText(/não foi possível ler o texto deste Word/).waitFor();
+  console.log("✓ Word ilegível: mensagem orienta exportar em PDF (sem tentar guardar o .docx)");
+  console.log(errors.length ? "ERROS: " + errors.join(" | ") : "✓ sem erros de JavaScript");
+  await b.close();
+})().catch((e) => { console.error("✗", e.message.split("\n")[0]); process.exit(1); });

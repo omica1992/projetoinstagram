@@ -1,7 +1,7 @@
 import { useApp } from "../app";
 import { analyzeImage, extractBrandFromManual, summarizeDocument, type ExtractedBrand } from "../lib/ai";
 import { audit, clean, newId, now } from "../lib/data";
-import { ANALYZABLE, DOC_TYPES, extractText, formatBytes, IMAGE_TYPES, imageSize, renderPdfPages, uploadAsset } from "../lib/files";
+import { ANALYZABLE, assetErrorMessage, DOC_TYPES, DOCX_TYPE, extractText, fileType, formatBytes, IMAGE_TYPES, imageSize, renderPdfPages, uploadAsset } from "../lib/files";
 import { useKnowledge } from "../lib/knowledge";
 import type { Brand, BrandColor, Client, ClientFile, FileKind, Profile, Reference } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
@@ -344,20 +344,21 @@ function BrandManualCard({ client, manuals, onApply }: { client: Client; manuals
     const file = list?.[0];
     if (!file) return;
     setError("");
-    if (!(file.type === "application/pdf" || ANALYZABLE.includes(file.type))) return setError("Envie o manual em PDF (ou uma imagem JPG/PNG).");
+    const type = fileType(file);
+    if (!(type === "application/pdf" || ANALYZABLE.includes(type))) return setError("Envie o manual em PDF (ou uma imagem JPG/PNG).");
     if (!p.assets) return setError("Envio de arquivos disponível só para Editores desta página.");
     try {
       setStep("Enviando o manual…");
       const up = await uploadAsset(p.assets, file);
       const fid = newId();
       await p.db!.doc(`clients/${client.id}/files/${fid}`).set(clean({
-        kind: "BRAND_MANUAL", title: file.name.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: file.type, size: file.size,
+        kind: "BRAND_MANUAL", title: file.name.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: type, size: file.size,
         tags: [], aiTags: [], aiStatus: "PENDING", favorite: false, createdAt: now(), createdBy: p.userId,
       }));
-      const x = await read(file, file.type, fid, file.name);
+      const x = await read(file, type, fid, file.name);
       toast.ok(`Manual lido: ${x.colors.length} cores e ${[x.primaryFont, x.secondaryFont].filter(Boolean).length} fontes encontradas. Revise e aplique.`);
     } catch (e) {
-      setError((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error && e.message ? e.message : dbErrorMessage(e));
+      setError(assetErrorMessage(e, `"${file.name}"`) ?? ((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error && e.message ? e.message : dbErrorMessage(e)));
     } finally { setStep(null); }
   }
 
@@ -459,25 +460,29 @@ function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { 
     for (const file of Array.from(list)) {
       try {
         const isDoc = kind === "DOCUMENT";
-        if (isDoc && !DOC_TYPES.includes(file.type)) throw new Error(`"${file.name}": envie PDF, Word (.docx) ou texto. Planilhas e apresentações: exporte em PDF.`);
-        if (kind === "IMAGE" && !IMAGE_TYPES.includes(file.type)) throw new Error(`"${file.name}" não é uma imagem aceita (JPG, PNG, GIF, WEBP, SVG).`);
-        const up = await uploadAsset(p.assets!, file);
+        const type = fileType(file);
+        if (isDoc && !DOC_TYPES.includes(type)) throw new Error(`"${file.name}": envie PDF, Word (.docx) ou texto. Planilhas e apresentações: exporte em PDF.`);
+        if (kind === "IMAGE" && !IMAGE_TYPES.includes(type)) throw new Error(`"${file.name}" não é uma imagem aceita (JPG, PNG, GIF, WEBP, SVG).`);
+        if (kind === "FONT" && !type.startsWith("font/")) throw new Error(`"${file.name}" não é um arquivo de fonte (.ttf, .otf, .woff ou .woff2).`);
+        // Word não pode ser guardado no armazenamento do claude.ai: guardamos só o texto extraído
+        const up = type === DOCX_TYPE ? null : await uploadAsset(p.assets!, file);
         const dims = await imageSize(file);
         const fid = newId();
         let hasText = false;
         if (isDoc) {
-          const text = await extractText(file, file.type).catch(() => null);
+          const text = await extractText(file, type).catch(() => null);
           if (text) { await p.db!.doc(`clients/${client.id}/texts/${fid}`).set({ text }); hasText = true; }
+          if (!up && !hasText) throw new Error(`"${file.name}": não foi possível ler o texto deste Word. Exporte em PDF e envie de novo.`);
         }
-        const analyzable = ANALYZABLE.includes(file.type) && kind !== "FONT";
+        const analyzable = ANALYZABLE.includes(type) && kind !== "FONT";
         await p.db!.doc(`clients/${client.id}/files/${fid}`).set(clean({
-          kind, title: file.name.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: file.type || "application/octet-stream", size: file.size,
+          kind, title: file.name.replace(/\.[^.]+$/, ""), assetId: up?.id ?? "", url: up?.url ?? "", mimeType: type, size: file.size,
           width: dims?.width, height: dims?.height, tags: toList(tags).map((t) => t.toLowerCase()), aiTags: [],
           aiStatus: isDoc ? (hasText ? "PENDING" : "SKIPPED") : analyzable ? "PENDING" : "SKIPPED", favorite: false, folder: folder || undefined, hasText, createdAt: now(), createdBy: p.userId,
         }));
         ok++;
       } catch (e) {
-        setError(e instanceof Error ? e.message : dbErrorMessage(e));
+        setError(assetErrorMessage(e, `"${file.name}"`) ?? (e instanceof Error && e.message ? e.message : dbErrorMessage(e)));
       }
     }
     if (ok) {
@@ -634,7 +639,7 @@ function DocumentsTab({ client, files }: { client: Client; files: ClientFile[] }
           actions={<>
             {f.aiStatus === "DONE" ? <Badge tone="good">No contexto</Badge> : f.aiStatus === "SKIPPED" ? <Badge>Sem texto extraível</Badge> : <Badge tone="info">Aguardando resumo</Badge>}
             {p.canWrite && f.hasText && <Button small variant={f.aiStatus === "DONE" ? "ghost" : "primary"} busy={busyId === f.id} onClick={() => summarize(f)}>{f.aiStatus === "DONE" ? "Resumir de novo" : "Resumir com Claude"}</Button>}
-            <a className="btn btn-ghost btn-sm" href={f.url} target="_blank" rel="noreferrer">Abrir</a>
+            {f.url ? <a className="btn btn-ghost btn-sm" href={f.url} target="_blank" rel="noreferrer">Abrir</a> : <span className="tiny muted">só o texto foi guardado</span>}
           </>}>
           {f.summary ? (
             <div className="stack-sm">
@@ -665,12 +670,12 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
     setBusy(true);
     try {
       let fileUrl: string | undefined, fileMime: string | undefined;
-      if (file) { if (!p.assets) throw new Error("Envio de arquivos só para Editores."); const up = await uploadAsset(p.assets, file); fileUrl = up.url; fileMime = file.type; }
+      if (file) { if (!p.assets) throw new Error("Envio de arquivos só para Editores."); const up = await uploadAsset(p.assets, file); fileUrl = up.url; fileMime = fileType(file); }
       await p.db!.collection(`clients/${client.id}/references`).add(clean({ ...form, title: form.title.trim(), url: form.url || undefined, fileUrl, fileMime, createdAt: now() }));
       await audit(p.db, p.userId, "reference.create", "Reference", `Referência "${form.title}" adicionada`, { clientId: client.id });
       setForm(blank); setFile(null);
       toast.ok("Referência salva.");
-    } catch (err) { toast.err(err instanceof Error && err.message ? err.message : dbErrorMessage(err)); } finally { setBusy(false); }
+    } catch (err) { toast.err(assetErrorMessage(err) ?? (err instanceof Error && err.message ? err.message : dbErrorMessage(err))); } finally { setBusy(false); }
   }
   const shown = filter ? refs.filter((r) => r.type === filter) : refs;
   return (

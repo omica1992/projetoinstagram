@@ -69,7 +69,12 @@
   sample.limits = async () => ({ maxInputBytes: 262144, images: { maxCount: 5, maxBytes: 5e6, mediaTypes: ["image/png", "image/jpeg"] } });
 
   const blobs = new Map();
-  const assets = { upload: async (blob) => { const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, url); return { id, url, sizeBytes: blob.size, contentType: blob.type }; }, list: async () => ({ assets: [], usage: {} }), delete: async () => ({}) };
+  // Regras do armazenamento do claude.ai: tipo obrigatório, só formatos aceitos
+  const ACCEPTED = /^(image\/(png|jpeg|gif|webp|svg\+xml)|video\/(mp4|quicktime|webm)|application\/pdf|font\/(ttf|otf|woff|woff2)|text\/(plain|markdown|csv|css|javascript)|application\/json)$/;
+  const assets = { upload: async (blob, opts = {}) => {
+    const type = opts.type || blob.type;
+    if (!type) throw { code: "invalid_request", message: "tipo vazio" };
+    if (!ACCEPTED.test(type)) throw { code: "unsupported_type", message: "tipo não aceito: " + type }; const id = Math.random().toString(36).slice(2); const url = URL.createObjectURL(blob); blobs.set(id, url); return { id, url, sizeBytes: blob.size, contentType: blob.type }; }, list: async () => ({ assets: [], usage: {} }), delete: async () => ({}) };
   const user = { id: async () => "u-teste", isOwner: async () => true, canEdit: async () => true, can: async () => true, me: async () => ({ id: "u-teste", name: "Teste" }), profiles: async (ids) => Object.fromEntries(ids.map((i) => [i, { id: i, name: "Pessoa " + i }])), name: async () => "Teste" };
   window.__store = store;
   window.claude = { use: async (n) => ({ db, sample, assets, user }[n] ?? null) };
