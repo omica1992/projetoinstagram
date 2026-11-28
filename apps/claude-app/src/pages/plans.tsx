@@ -13,7 +13,7 @@ import { runJob } from "../lib/jobs";
 import { useJobs } from "../ui/jobs";
 import type { ClientFile, Content, Plan, PlanEvent } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
-import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
+import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, type ModalNav, Notice, toast } from "../ui/kit";
 
 const { useState, useRef, useEffect } = React;
 
@@ -481,7 +481,7 @@ export function PlanDetail({ id }: { id: string }) {
         <PlanChat plan={plan} items={ideas} knowledge={k.knowledge!} />
       ) : null}
       {deleting && plan && <DeletePlanDialog plan={plan} onClose={() => setDeleting(false)} onDeleted={() => go("planejamento")} />}
-      {sel && k.knowledge && <ItemModal taken={items.filter((c) => c.id !== sel.id && c.date).map((c) => c.date!)} plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
+      {sel && k.knowledge && <ItemModal key={sel.id} nav={(() => { const i = items.findIndex((c) => c.id === sel.id); return { onPrev: i > 0 ? () => setSelected(items[i - 1].id) : null, onNext: i < items.length - 1 ? () => setSelected(items[i + 1].id) : null, label: `${i + 1} de ${items.length}` }; })()} taken={items.filter((c) => c.id !== sel.id && c.date).map((c) => c.date!)} plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
     </div>
   );
 }
@@ -674,7 +674,7 @@ function ConfigEditor({ plan, onDone }: { plan: Plan; onDone: () => void }) {
   return <div className="stack"><ConfigForm value={config} onChange={setConfig} /><div className="row"><Button variant="primary" busy={busy} onClick={save}>Salvar</Button><Button variant="ghost" onClick={onDone}>Cancelar</Button></div></div>;
 }
 
-function ItemModal({ plan, content, knowledge, editable, onClose, taken }: { taken: string[]; plan: Plan; content: Content; knowledge: NonNullable<ReturnType<typeof useKnowledge>["knowledge"]>; editable: boolean; onClose: () => void }) {
+function ItemModal({ plan, content, knowledge, editable, onClose, taken, nav }: { nav?: ModalNav; taken: string[]; plan: Plan; content: Content; knowledge: NonNullable<ReturnType<typeof useKnowledge>["knowledge"]>; editable: boolean; onClose: () => void }) {
   const { p, skills } = useApp();
   const [item, setItem] = useState(() => toItem(content));
   const [busy, setBusy] = useState(false);
@@ -708,7 +708,7 @@ function ItemModal({ plan, content, knowledge, editable, onClose, taken }: { tak
     <Field label={label} id={"it-" + k}><textarea id={"it-" + k} rows={2} className="input" disabled={!editable} value={item[k]} onChange={(e) => set(k, e.target.value)} /></Field>
   );
   return (
-    <Modal title={content.title} onClose={onClose} wide dirty={editable && (JSON.stringify(item) !== JSON.stringify(toItem(content)) || Boolean(instruction.trim()))}>
+    <Modal title={content.title} onClose={onClose} nav={nav} wide dirty={editable && (JSON.stringify(item) !== JSON.stringify(toItem(content)) || Boolean(instruction.trim()))}>
       <div className="split">
         <div className="stack grow-min">
           <div className="grid-2">

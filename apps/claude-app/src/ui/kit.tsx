@@ -67,15 +67,26 @@ export function Notice({ tone = "info", children }: { tone?: "info" | "bad" | "g
  * Janela sobre a página. Clicar fora NÃO fecha (evita perder o que foi digitado).
  * Com `dirty`, fechar (✕ ou Esc) pergunta antes de descartar as alterações.
  */
-export function Modal({ title, onClose, children, wide, dirty }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean; dirty?: boolean }) {
+export interface ModalNav { onPrev?: (() => void) | null; onNext?: (() => void) | null; label?: string }
+export function Modal({ title, onClose, children, wide, dirty, nav }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean; dirty?: boolean; nav?: ModalNav }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [asking, setAsking] = useState(false);
+  // Ação pendente enquanto pergunta sobre alterações não salvas (fechar ou ir para outro post)
+  const [asking, setAsking] = useState<null | (() => void)>(null);
   const dirtyRef = useRef(dirty); dirtyRef.current = dirty;
-  const tryClose = () => { if (dirtyRef.current) setAsking(true); else onClose(); };
+  const guard = (fn: () => void) => { if (dirtyRef.current) setAsking(() => fn); else fn(); };
+  const tryClose = () => guard(onClose);
+  const navRef = useRef(nav); navRef.current = nav;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
       const t = e.target as HTMLElement | null;
+      const typing = Boolean(t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable));
+      // Setas do teclado navegam entre os posts (fora de campos de texto)
+      if (!typing && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        const go = e.key === "ArrowLeft" ? navRef.current?.onPrev : navRef.current?.onNext;
+        if (go) { e.preventDefault(); guard(go); }
+        return;
+      }
+      if (e.key !== "Escape") return;
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && dirtyRef.current) return; // Esc dentro de um campo não fecha
       tryClose();
     };
@@ -89,13 +100,20 @@ export function Modal({ title, onClose, children, wide, dirty }: { title: string
         <header className="modal-head">
           <h2>{title}</h2>
           {dirty && <span className="unsaved-dot" title="Há alterações não salvas">Não salvo</span>}
+          {nav && (
+            <span className="modal-nav" role="group" aria-label="Navegar entre os posts">
+              <button className="icon-btn" aria-label="Post anterior" title="Post anterior (←)" disabled={!nav.onPrev} onClick={() => nav.onPrev && guard(nav.onPrev)}>‹</button>
+              {nav.label && <span className="tiny muted nowrap">{nav.label}</span>}
+              <button className="icon-btn" aria-label="Próximo post" title="Próximo post (→)" disabled={!nav.onNext} onClick={() => nav.onNext && guard(nav.onNext)}>›</button>
+            </span>
+          )}
           <button className="icon-btn" onClick={tryClose} aria-label="Fechar">✕</button>
         </header>
         {asking && (
           <div className="modal-ask" role="alertdialog" aria-label="Alterações não salvas">
-            <span className="small"><strong>Há alterações não salvas.</strong> Fechar mesmo assim e perder o que foi editado?</span>
-            <Button small variant="danger" onClick={() => { setAsking(false); onClose(); }}>Descartar e fechar</Button>
-            <Button small variant="primary" onClick={() => setAsking(false)}>Continuar editando</Button>
+            <span className="small"><strong>Há alterações não salvas.</strong> Sair deste post mesmo assim e perder o que foi editado?</span>
+            <Button small variant="danger" onClick={() => { const fn = asking; setAsking(null); fn(); }}>Descartar e sair</Button>
+            <Button small variant="primary" onClick={() => setAsking(null)}>Continuar editando</Button>
           </div>
         )}
         <div className="modal-body">{children}</div>

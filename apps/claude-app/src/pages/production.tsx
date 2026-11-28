@@ -8,7 +8,7 @@ import { loadKnowledge } from "../lib/knowledge";
 import type { ClientKnowledge } from "../lib/ai";
 import type { Content, ContentStatus, Copy } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
-import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
+import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, type ModalNav, Notice, toast } from "../ui/kit";
 import { FORMAT_CLASS } from "./plans";
 import { DesignStrip, DesignStudio } from "./design";
 import { bringDriveImages } from "./drive";
@@ -163,6 +163,10 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
   }
 
   const openCard = cards.find((c) => c.id === open) ?? contents.data.find((c) => c.id === open);
+  // Navegação ‹ › na ordem em que os cards aparecem (colunas da esquerda para a direita, por data)
+  const order = KANBAN_COLUMNS.flatMap((col) => cards.filter((c) => c.status === col.status).sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9")));
+  const at = openCard ? order.findIndex((c) => c.id === openCard.id) : -1;
+  const cardNav = at < 0 ? undefined : { onPrev: at > 0 ? () => setOpen(order[at - 1].id) : null, onNext: at < order.length - 1 ? () => setOpen(order[at + 1].id) : null, label: `${at + 1} de ${order.length}` };
   return (
     <div className="stack">
       <div className="page-head">
@@ -249,13 +253,13 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
           })}
         </div>
       )}
-      {openCard && <CardModal content={openCard} onClose={() => setOpen(null)} onMove={move} onGenerate={generateForCard} onSaveCopy={saveCopy} knowledgeFor={knowledgeFor} />}
+      {openCard && <CardModal key={openCard.id} nav={cardNav} content={openCard} onClose={() => setOpen(null)} onMove={move} onGenerate={generateForCard} onSaveCopy={saveCopy} knowledgeFor={knowledgeFor} />}
     </div>
   );
 }
 
-function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowledgeFor }: {
-  content: Content; onClose: () => void; onMove: (c: Content, to: ContentStatus) => Promise<void>; onGenerate: (c: Content) => Promise<void>;
+function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, knowledgeFor }: {
+  nav?: ModalNav; content: Content; onClose: () => void; onMove: (c: Content, to: ContentStatus) => Promise<void>; onGenerate: (c: Content) => Promise<void>;
   onSaveCopy: (c: Content, copy: Copy, source: "AI" | "HUMAN", note: string) => Promise<void>; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>;
 }) {
   const { p, clients, skills, name, go } = useApp();
@@ -363,7 +367,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   );
   if (studio) return <DesignStudio content={c} knowledgeFor={knowledgeFor} onClose={() => setStudio(false)} />;
   return (
-    <Modal title={c.title} onClose={onClose} wide dirty={!ro && (JSON.stringify(copy) !== JSON.stringify(initialCopy()) || Boolean(comment.trim()) || Boolean(note.trim()) || Boolean(pubUrl.trim()))}>
+    <Modal title={c.title} onClose={onClose} nav={nav} wide dirty={!ro && (JSON.stringify(copy) !== JSON.stringify(initialCopy()) || Boolean(comment.trim()) || Boolean(note.trim()) || Boolean(pubUrl.trim()))}>
       <div className="split">
         <div className="stack grow-min">
           <div className="row wrap">
