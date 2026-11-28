@@ -134,7 +134,7 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
     for (const [i, f] of todo.entries()) {
       setBusy(`prev ${i + 1}/${todo.length}`);
       try { const file = await downloadImage(p.mcp, f); const small = await optimizeImage(file, 360); setPreviews((x) => ({ ...x, [f.id]: URL.createObjectURL(small.file) })); }
-      catch (e) { if (["not_in_manifest", "not_granted", "server_not_connected", "needs_reauth"].includes((e as { code?: string })?.code ?? "")) { setError(driveErrorMessage(e)); break; } }
+      catch (e) { await logDriveError(p, client.id, f, e); setError(`Não consegui baixar "${f.title}": ${e instanceof Error ? e.message : e}`); if (["not_in_manifest", "not_granted", "server_not_connected", "needs_reauth"].includes((e as { code?: string })?.code ?? "")) { setError(driveErrorMessage(e)); break; } }
     }
     setBusy(null);
   }
@@ -150,6 +150,7 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
         saved += r.saved;
         ok++;
       } catch (e) {
+        if ((e as Error)?.name === "DriveDownloadError") await logDriveError(p, client.id, f, e);
         const msg = assetErrorMessage(e, `"${f.title}"`) ?? driveErrorMessage(e);
         toast.err(`${f.title}: ${msg}`);
         if (["quota_or_state", "not_in_manifest", "not_granted", "needs_reauth", "server_not_connected"].includes((e as { code?: string })?.code ?? "")) break;
@@ -224,6 +225,12 @@ export function DriveBrowser({ client, files, folders, currentFolder }: { client
   );
 }
 
+/** Guarda o diagnóstico de uma falha de download no registro de atividades. */
+export async function logDriveError(p: ReturnType<typeof useApp>["p"], clientId: string, f: DriveItem, e: unknown) {
+  const detail = (e as { detail?: string })?.detail ?? (e instanceof Error ? e.message : String(e));
+  await audit(p.db, p.userId, "drive.download.error", "File", `Falha ao baixar "${f.title}" do Drive: ${detail}`.slice(0, 1200), { clientId }).catch(() => {});
+}
+
 /** Imagem pequena para o Claude olhar (prévia). */
 async function preview(file: Blob, side = 640): Promise<Blob | null> {
   try { return (await optimizeImage(new File([file], "p.jpg", { type: file.type || "image/jpeg" }), side)).file; } catch { return null; }
@@ -283,12 +290,13 @@ export async function bringDriveImages(
 
   // Baixa as candidatas e gera prévias para o Claude olhar
   const got: { f: DriveItem; file: File; prev: Blob }[] = [];
+  let lastErr = "";
   for (const [i, f] of candidates.entries()) {
     onStep?.(`Baixando foto ${i + 1} de ${candidates.length} do Drive…`);
-    try { const file = await downloadImage(p.mcp, f); const prev = await preview(file); if (prev) got.push({ f, file, prev }); }
-    catch (e) { if (["not_in_manifest", "not_granted", "needs_reauth", "server_not_connected"].includes((e as { code?: string })?.code ?? "")) throw new Error(driveErrorMessage(e)); }
+    try { const file = await downloadImage(p.mcp, f); const prev = await preview(file); if (prev) got.push({ f, file, prev }); else lastErr = "não foi possível abrir a imagem baixada"; }
+    catch (e) { lastErr = e instanceof Error ? e.message : String(e); await logDriveError(p, k.client.id, f, e); if (["not_in_manifest", "not_granted", "needs_reauth", "server_not_connected"].includes((e as { code?: string })?.code ?? "")) throw new Error(driveErrorMessage(e)); }
   }
-  if (!got.length) return { ...none, note: "(Não consegui baixar fotos do Drive agora.)" };
+  if (!got.length) return { ...none, note: `(Não consegui baixar as fotos do Drive: ${lastErr || "motivo desconhecido"}. O detalhe ficou no registro de atividades.)` };
 
   onStep?.("Claude escolhendo as fotos que combinam com o post…");
   const r = (await p.sample.json(

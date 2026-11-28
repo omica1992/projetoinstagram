@@ -62,20 +62,57 @@ function b64ToBlob(b64: string, type: string) {
   return new Blob([bytes], { type });
 }
 
+/** Resumo do que o conector devolveu (para diagnosticar quando o download falha). */
+export function describeResult(r: unknown): string {
+  const res = r as { content?: unknown[]; payload?: unknown; structuredContent?: unknown };
+  const blocks = (res?.content ?? []).map((b) => {
+    const o = b as Record<string, unknown>;
+    const keys = Object.keys(o).map((k) => {
+      const v = o[k];
+      if (typeof v === "string") return `${k}:${v.length > 80 ? `str(${v.length})` : JSON.stringify(v.slice(0, 80))}`;
+      if (v && typeof v === "object") return `${k}:{${Object.keys(v).map((kk) => { const vv = (v as Record<string, unknown>)[kk]; return typeof vv === "string" ? `${kk}:${vv.length > 80 ? `str(${vv.length})` : JSON.stringify(vv)}` : kk; }).join(",")}}`;
+      return k;
+    });
+    return `[${keys.join(" ")}]`;
+  });
+  const p = res?.payload;
+  const ps = typeof p === "string" ? `str(${p.length})` : p && typeof p === "object" ? `{${Object.keys(p).join(",")}}` : String(p);
+  return `blocos=${blocks.length} ${blocks.join(" ")} payload=${ps}`.slice(0, 900);
+}
+
+export class DriveDownloadError extends Error {
+  constructor(message: string, public detail: string) { super(message); this.name = "DriveDownloadError"; }
+}
+
+/** Procura o conteúdo binário em qualquer formato que o conector use. */
+function findData(r: unknown, fallbackType: string): { data: string; type: string } | null {
+  const res = r as { content?: unknown[]; payload?: unknown; structuredContent?: unknown };
+  const isB64 = (v: unknown): v is string => typeof v === "string" && v.length > 200 && /^[A-Za-z0-9+/=\s]+$/.test(v.slice(0, 2000));
+  for (const b of res?.content ?? []) {
+    const o = b as Record<string, unknown>;
+    const inner = (o.resource ?? o.file ?? {}) as Record<string, unknown>;
+    for (const [src, t] of [[o.data, o.mimeType], [o.blob, o.mimeType], [inner.blob, inner.mimeType], [inner.data, inner.mimeType], [o.base64, o.mimeType]] as [unknown, unknown][]) {
+      if (isB64(src)) return { data: src, type: (typeof t === "string" && t) || fallbackType };
+    }
+  }
+  for (const v of [res?.payload, res?.structuredContent]) {
+    const o = (v ?? {}) as Record<string, unknown>;
+    for (const k of ["content", "base64Content", "data", "blob"]) if (isB64(o[k])) return { data: o[k] as string, type: (typeof o.mimeType === "string" && o.mimeType) || fallbackType };
+  }
+  return null;
+}
+
 /** Baixa o arquivo do Drive (o conector devolve a imagem em base64). */
 export async function downloadImage(mcp: McpApi, f: DriveItem): Promise<File> {
-  const r = await mcp.callTool(DRIVE, "download_file_content", { fileId: f.id }, { cache: false });
-  let data: string | undefined, type = f.mimeType;
-  for (const b of r.content ?? []) {
-    const blk = b as { type: string; data?: string; mimeType?: string; resource?: { blob?: string; mimeType?: string }; blob?: string };
-    if (blk.type === "image" && blk.data) { data = blk.data; type = blk.mimeType || type; break; }
-    if (blk.resource?.blob) { data = blk.resource.blob; type = blk.resource.mimeType || type; break; }
-    if (blk.blob) { data = blk.blob; type = blk.mimeType || type; break; }
+  let r: unknown;
+  try { r = await mcp.callTool(DRIVE, "download_file_content", { fileId: f.id }, { cache: false }); }
+  catch (e) {
+    const err = e as { code?: string; message?: string };
+    throw new DriveDownloadError(driveErrorMessage(e), `erro=${err.code ?? "?"} ${String(err.message ?? "").slice(0, 300)} tamanho=${f.fileSize ?? "?"}`);
   }
-  const p = r.payload as { content?: string } | undefined;
-  if (!data && p?.content && /^[A-Za-z0-9+/=\s]{100,}$/.test(p.content)) data = p.content;
-  if (!data) throw new Error("O Drive não devolveu o conteúdo da imagem.");
-  return new File([b64ToBlob(data, type)], f.title.includes(".") ? f.title : `${f.title}.${f.fileExtension || "jpg"}`, { type });
+  const found = findData(r, f.mimeType);
+  if (!found) throw new DriveDownloadError("O Drive respondeu, mas sem o conteúdo da imagem.", `${describeResult(r)} tamanho=${f.fileSize ?? "?"}`);
+  return new File([b64ToBlob(found.data, found.type)], f.title.includes(".") ? f.title : `${f.title}.${f.fileExtension || "jpg"}`, { type: found.type });
 }
 
 /** Mensagens para falhas do conector. */
