@@ -28,6 +28,8 @@ export interface ClientFile {
   width?: number; height?: number; tags?: string[]; aiTags?: string[]; aiDescription?: string;
   aiStatus: "PENDING" | "DONE" | "ERROR" | "SKIPPED"; favorite?: boolean; folder?: string;
   summary?: string; keyFacts?: string[]; hasText?: boolean;
+  /** Foto de banco externo (Unsplash): crédito do fotógrafo, obrigatório ao publicar */
+  credit?: { source: "UNSPLASH"; author: string; authorUrl?: string; pageUrl?: string; photoId: string } | null;
   /** Fontes: família, peso e estilo lidos do arquivo (editáveis). */
   fontFamily?: string; fontWeight?: number; fontStyle?: "normal" | "italic";
   /** Importada do Google Drive: o original em alta fica lá. */
@@ -73,7 +75,7 @@ export interface Content {
   /** Conceito de direção de arte do último design (estilo, ideia) — usado para variar entre posts */
   designConcept?: { style: string; idea: string } | null;
   /** Design criado no Canva a partir deste post (link de edição) */
-  canva?: { designId: string; url: string; at: string; by: string | null; brandKitId?: string | null } | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
+  canva?: { designId: string; url: string; at: string; by: string | null; brandKitId?: string | null; photos?: { id: string; author: string; authorUrl?: string; pageUrl?: string; description?: string }[] } | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
 }
 

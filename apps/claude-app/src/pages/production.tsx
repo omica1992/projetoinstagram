@@ -13,7 +13,8 @@ import { FORMAT_CLASS } from "./plans";
 import { DesignStrip, DesignStudio, DesignThumb } from "./design";
 import { useClientAssets } from "./calendar";
 import { ClientAvatar } from "../ui/avatar";
-import { CanvaButton } from "../ui/canva";
+import { CanvaButton, canvaForContent } from "../ui/canva";
+import { canvaErrorMessage } from "../lib/canva";
 import { bringDriveImages } from "./drive";
 import { runJob } from "../lib/jobs";
 import { useJobs } from "../ui/jobs";
@@ -84,10 +85,11 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
   const sel = cards.filter((c) => selected.has(c.id));
   const allSelected = cards.length > 0 && sel.length === cards.length;
   // Ações em massa por etapa: cada botão só vale para os cards da etapa certa e mostra quantos serão afetados
-  type BulkKind = "copy" | "design" | "toDesign" | "toValidation" | "approve" | "toSchedule" | "publish" | "archive";
-  const BULK: Record<BulkKind, { label: string; doing: string; applies: (c: Content) => boolean; ai?: boolean }> = {
+  type BulkKind = "copy" | "design" | "canva" | "toDesign" | "toValidation" | "approve" | "toSchedule" | "publish" | "archive";
+  const BULK: Record<BulkKind, { label: string; doing: string; applies: (c: Content) => boolean; ai?: boolean; mcp?: boolean }> = {
     copy: { label: "Gerar textos com Claude", doing: "Gerando textos", applies: (c) => (c.status === "COPY" || c.status === "DESIGN") && !c.copy, ai: true },
     design: { label: "Gerar designs com Claude", doing: "Gerando designs", applies: (c) => (c.status === "COPY" || c.status === "DESIGN") && Boolean(c.copy) && !c.designs?.length, ai: true },
+    canva: { label: "Gerar designs com Canva", doing: "Criando no Canva", applies: (c) => (c.status === "COPY" || c.status === "DESIGN") && Boolean(c.copy) && !c.canva, ai: true, mcp: true },
     toDesign: { label: "Enviar para Design", doing: "Enviando", applies: (c) => c.status === "COPY" && Boolean(c.copy) },
     toValidation: { label: "Enviar para Validação", doing: "Enviando", applies: (c) => c.status === "DESIGN" },
     approve: { label: "Aprovar", doing: "Aprovando", applies: (c) => c.status === "VALIDATION" },
@@ -120,7 +122,12 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
       progress(i, c);
       try {
         const ref = p.db!.doc(`contents/${c.id}`);
-        if (kind === "copy") {
+        if (kind === "canva") {
+          const client = clients.data.find((x) => x.id === c.clientId);
+          if (!client?.canvaBrandKit) throw new Error(`o cliente ${client?.name ?? ""} ainda não tem kit de marca do Canva — escolha no botão “Criar no Canva” de um post dele.`);
+          try { await canvaForContent(p, client, c, { useStock: true }, () => {}); } catch (e) { throw new Error(canvaErrorMessage(e)); }
+          await ref.update({ status: "DESIGN", updatedAt: now() });
+        } else if (kind === "copy") {
           if (!p.sample) throw new Error("Claude indisponível.");
           await generateForCard(c);
         } else if (kind === "design") {
@@ -209,7 +216,7 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
       </div>
       {sel.length > 0 && p.canWrite && (() => {
         const byStage = KANBAN_COLUMNS.map((k) => ({ label: k.label, n: sel.filter((c) => c.status === k.status).length })).filter((x) => x.n);
-        const kinds = (Object.keys(BULK) as BulkKind[]).filter((k) => k !== "archive" && (!BULK[k].ai || p.sample) && sel.some(BULK[k].applies));
+        const kinds = (Object.keys(BULK) as BulkKind[]).filter((k) => k !== "archive" && (BULK[k].mcp ? Boolean(p.mcp) : !BULK[k].ai || p.sample) && sel.some(BULK[k].applies));
         return (
           <div className="bulkbar" role="toolbar" aria-label="Ações para os selecionados">
             <div className="stack-xs">

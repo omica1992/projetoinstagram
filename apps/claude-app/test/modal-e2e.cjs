@@ -87,6 +87,22 @@ const B = "http://localhost:8090/harness.html";
     if (cv.c.canva?.url !== "https://canva.link/teste" || cv.cl.canvaBrandKit?.id !== "kit1") throw new Error("canva: " + JSON.stringify(cv.c.canva) + JSON.stringify(cv.cl.canvaBrandKit));
     if (cv.brief.brand_kit_id !== "kit1" || !cv.brief.brief.includes("“Título 2” | “Texto 2” | “Fale com a gente”") || cv.brief.format !== "Instagram Post (Portrait)") throw new Error("briefing do Canva: " + JSON.stringify(cv.brief));
     step("Criar no Canva: kit da marca salvo no cliente, texto exato por página, link de edição guardado no post");
+    const un = await page.evaluate(() => ({ q: window.__unsplashQueries, d: window.__unsplashDownloads, u: window.__canvaUploads, b: window.__canvaBrief }));
+    if (!un.q?.length || !un.d?.length || un.u?.length !== un.d.length || !un.b.references?.length || !un.u[0].url.startsWith("https://images.unsplash.com/")) throw new Error("unsplash → canva: " + JSON.stringify(un).slice(0, 400));
+    const cv2 = await page.evaluate(async () => { const db = await window.claude.use("db"); return (await db.doc("contents/cv").get()).data().canva; });
+    if (!cv2.photos?.length || !cv2.photos[0].author) throw new Error("créditos não guardados");
+    await page.getByText(/Foto de (Ana Foto|Beto Lens) no Unsplash/).first().waitFor();
+    step("Unsplash no Canva: Claude busca e escolhe fotos, registra o download, envia ao Canva e guarda os créditos");
+    await page.click("button[aria-label='Fechar']");
+    await page.evaluate(async () => { const db = await window.claude.use("db"); for (const id of ["b1", "b2"]) await db.doc("contents/" + id).set({ clientId: "c1", status: "COPY", title: "Lote " + id, date: "2026-12-2" + id.slice(1), format: "FEED", body: {}, copy: { headline: "Título " + id, cta: "Fale" }, createdAt: "2026-11-01" }); });
+    await page.click("button[aria-pressed]:has-text('Quadro')");
+    await page.check("input[aria-label='Selecionar Lote b1']"); await page.check("input[aria-label='Selecionar Lote b2']");
+    await page.click(".bulkbar button:has-text('Gerar designs com Canva (2)')");
+    await page.getByText(/✓ Pronto — Gerar designs com Canva: 2 de 2/).waitFor({ timeout: 30000 });
+    const lote = await page.evaluate(async () => { const db = await window.claude.use("db"); return ["b1", "b2"].map(async (id) => (await db.doc("contents/" + id).get()).data()); }).then(() => page.evaluate(async () => { const db = await window.claude.use("db"); return Promise.all(["b1", "b2"].map(async (id) => (await db.doc("contents/" + id).get()).data())); }));
+    if (!lote.every((x) => x.canva?.url && x.status === "DESIGN")) throw new Error("lote Canva: " + JSON.stringify(lote.map((x) => [x.status, x.canva])));
+    step("ação em lote “Gerar designs com Canva” (kit do cliente, fotos do Unsplash) e cards vão para Design");
+
     if (errors.length) throw new Error(errors.join("\n"));
     step("sem erros de JavaScript");
   } catch (e) { console.log("✗", e.message); process.exitCode = 1; }

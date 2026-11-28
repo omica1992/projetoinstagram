@@ -120,6 +120,13 @@
   const mcp = {
     callTool: async (server, tool, input) => {
       window.__mcpCalls = (window.__mcpCalls || []).concat([{ tool, input }]);
+      if (server === "Unsplash") {
+        if (tool === "search_photos") { window.__unsplashQueries = (window.__unsplashQueries || []).concat([input.query]); return { payload: { total: 2, results: [
+          { id: "us1", description: "Equipe reunida no escritório", color: "#264653", width: 3000, height: 4000, urls: { thumb: "https://images.unsplash.com/t1", small: "https://images.unsplash.com/s1" }, links: { html: "https://unsplash.com/photos/us1" }, user: { name: "Ana Foto", links: { html: "https://unsplash.com/@ana" } } },
+          { id: "us2", description: "Pessoa usando notebook", color: "#e9c46a", width: 3000, height: 4000, urls: { thumb: "https://images.unsplash.com/t2" }, links: { html: "https://unsplash.com/photos/us2" }, user: { name: "Beto Lens", links: { html: "https://unsplash.com/@beto" } } } ] } }; }
+        if (tool === "download_asset") { window.__unsplashDownloads = (window.__unsplashDownloads || []).concat([input.asset_id]); return { payload: { url: "https://images.unsplash.com/photo-" + input.asset_id + "?q=85" } }; }
+      }
+      if (server === "Canva" && tool === "upload-asset-from-url") { window.__canvaUploads = (window.__canvaUploads || []).concat([input]); return { payload: { job: { status: "success", asset: { id: "MA" + window.__canvaUploads.length } } } }; }
       if (server === "Canva") {
         if (tool === "list-brand-kits") return { payload: { items: [{ id: "kit1", name: "Beleg Kit" }, { id: "kit2", name: "Outro" }] } };
         if (tool === "create-design") { window.__canvaBrief = input; return { payload: { job_id: "job1", status: "pending", continuation_token: "t1", polling_policy: { wait_seconds: 0 } } }; }

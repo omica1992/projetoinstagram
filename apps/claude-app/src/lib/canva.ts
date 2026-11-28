@@ -54,8 +54,8 @@ export function canvaBrief(c: Content, copy: Copy, clientName: string, pieces: n
 }
 
 /** Cria o design no Canva e espera ficar pronto (respeitando o intervalo pedido pelo Canva). */
-export async function createInCanva(mcp: McpApi, args: { brief: string; brandKitId?: string; format: Content["format"] }, onStep?: (s: string) => void, signal?: AbortSignal): Promise<CanvaDesign> {
-  const r = await mcp.callTool(CANVA, "create-design", { brief: args.brief, format: FORMAT_NAME[args.format], ...(args.brandKitId ? { brand_kit_id: args.brandKitId } : {}), user_intent: "Criar o post no Canva com o kit da marca e o texto aprovado" }, { cache: false });
+export async function createInCanva(mcp: McpApi, args: { brief: string; brandKitId?: string; format: Content["format"]; references?: string[] }, onStep?: (s: string) => void, signal?: AbortSignal): Promise<CanvaDesign> {
+  const r = await mcp.callTool(CANVA, "create-design", { brief: args.brief, format: FORMAT_NAME[args.format], ...(args.brandKitId ? { brand_kit_id: args.brandKitId } : {}), ...(args.references?.length ? { references: args.references.slice(0, 10) } : {}), user_intent: "Criar o post no Canva com o kit da marca e o texto aprovado" }, { cache: false });
   let job = payload<{ job_id?: string; status?: string; continuation_token?: string; polling_policy?: { wait_seconds?: number }; design?: CanvaDesign }>(r);
   if (!job.job_id) throw new Error("O Canva não iniciou a criação do design.");
   const started = Date.now();
@@ -84,4 +84,11 @@ export function canvaErrorMessage(e: unknown): string {
     case "tool_error": return (e as { message?: string }).message || "O Canva recusou o pedido.";
     default: return e instanceof Error && e.message ? e.message : "Não foi possível falar com o Canva agora.";
   }
+}
+
+/** Leva uma imagem de endereço público (ex.: foto do Unsplash) para a biblioteca do Canva; devolve o id do asset. */
+export async function uploadToCanva(mcp: McpApi, url: string, name: string): Promise<string | null> {
+  const r = await mcp.callTool(CANVA, "upload-asset-from-url", { url, name: name.slice(0, 120), user_intent: "Levar a foto escolhida para o design do post no Canva" }, { cache: false });
+  const p = payload<{ job?: { status?: string; asset?: { id?: string } } }>(r);
+  return p.job?.status === "success" && p.job.asset?.id ? p.job.asset.id : null;
 }

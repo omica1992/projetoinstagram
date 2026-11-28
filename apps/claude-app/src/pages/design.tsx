@@ -1,3 +1,4 @@
+import { creditText, downloadUrl, searchPhotos, unsplashErrorMessage, type StockPhoto } from "../lib/unsplash";
 import { statusAfterEdit, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
 import { adaptPieceWithPhoto, designFiles, generateDesign } from "../lib/ai";
@@ -541,6 +542,7 @@ function PhotoPicker({ client, files, mode, onPlace, onAdapt, onClose, onUploade
   const [folder, setFolder] = useState("");
   const [chosen, setChosen] = useState<ClientFile | null>(null);
   const [busy, setBusy] = useState(false);
+  const [source, setSource] = useState<"bank" | "unsplash">("bank");
   const photos = files.filter((f) => ["IMAGE", "LOGO", "GRAPHIC_ELEMENT", "TEXTURE", "ICON", "FRAME"].includes(f.kind) && f.mimeType?.startsWith("image/"));
   const folders = Array.from(new Set(photos.map((f) => f.folder).filter(Boolean) as string[]));
   const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
@@ -564,6 +566,13 @@ function PhotoPicker({ client, files, mode, onPlace, onAdapt, onClose, onUploade
   return (
     <Card title={mode === "slide" ? "Escolher foto para este slide" : mode === "layer" ? "Trocar a foto da camada" : "Adicionar foto"} actions={<Button small variant="ghost" onClick={onClose}>Fechar</Button>}>
       <div className="stack-sm">
+        {p.mcp && (
+          <div className="seg" role="group" aria-label="Origem das fotos">
+            <button className={cx("seg-btn", source === "bank" && "seg-on")} aria-pressed={source === "bank"} onClick={() => setSource("bank")}>Banco do cliente</button>
+            <button className={cx("seg-btn", source === "unsplash" && "seg-on")} aria-pressed={source === "unsplash"} onClick={() => setSource("unsplash")}>Unsplash</button>
+          </div>
+        )}
+        {source === "unsplash" ? <UnsplashSearch client={client} onImported={(f) => { onUploaded(f); setChosen(f); setSource("bank"); }} /> : <>
         <div className="row wrap">
           <input className="input grow" aria-label="Buscar foto" placeholder="Buscar por nome, descrição ou tag" value={q} onChange={(e) => setQ(e.target.value)} />
           {folders.length > 0 && <select className="input input-narrow" aria-label="Pasta" value={folder} onChange={(e) => setFolder(e.target.value)}><option value="">Todas as pastas</option>{folders.map((f) => <option key={f}>{f}</option>)}</select>}
@@ -578,15 +587,89 @@ function PhotoPicker({ client, files, mode, onPlace, onAdapt, onClose, onUploade
             ))}
           </div>
         )}
+        </>}
         {chosen && (
           <div className="row wrap pick-actions">
-            <span className="small grow">Selecionada: <strong>{chosen.title}</strong>{chosen.aiDescription ? <span className="muted"> — {chosen.aiDescription.slice(0, 90)}</span> : null}</span>
+            <span className="small grow">Selecionada: <strong>{chosen.title}</strong>{chosen.aiDescription ? <span className="muted"> — {chosen.aiDescription.slice(0, 90)}</span> : null}{chosen.credit ? <span className="tiny muted"> · {creditText(chosen.credit)}</span> : null}</span>
             {onAdapt && <Button variant="primary" onClick={() => onAdapt(chosen)}>Claude ajusta o slide com esta foto</Button>}
             <Button onClick={() => onPlace(chosen)}>{mode === "slide" ? "Só colocar como fundo" : mode === "layer" ? "Usar nesta camada" : "Adicionar"}</Button>
           </div>
         )}
       </div>
     </Card>
+  );
+}
+
+/**
+ * Busca no Unsplash: a foto escolhida é baixada (registrando o download), otimizada e entra no banco do cliente
+ * com o crédito do fotógrafo; daí em diante funciona como qualquer foto do banco.
+ */
+function UnsplashSearch({ client, onImported }: { client: ClientKnowledge["client"]; onImported: (f: ClientFile) => void }) {
+  const { p } = useApp();
+  const [q, setQ] = useState("");
+  const [orientation, setOrientation] = useState<"portrait" | "landscape" | "squarish" | "">("portrait");
+  const [list, setList] = useState<StockPhoto[] | null>(null);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState("");
+  const [broken, setBroken] = useState<Set<string>>(new Set());
+  async function search(next = 1) {
+    if (!q.trim() || !p.mcp) return;
+    setBusy("search"); setErr("");
+    try { const r = await searchPhotos(p.mcp, q.trim(), { orientation: orientation || undefined, perPage: 24, page: next }); setList(next === 1 ? r.photos : [...(list ?? []), ...r.photos]); setTotal(r.total); setPage(next); }
+    catch (e) { setErr(unsplashErrorMessage(e)); } finally { setBusy(null); }
+  }
+  async function use(ph: StockPhoto) {
+    if (!p.mcp || !p.assets) return toast.err("Só Editores podem trazer fotos para o banco.");
+    setBusy(ph.id); setErr("");
+    try {
+      const url = await downloadUrl(p.mcp, ph.id);
+      let blob: Blob;
+      try { const res = await fetch(url.includes("?") ? `${url}&w=2160` : url); if (!res.ok) throw new Error(String(res.status)); blob = await res.blob(); }
+      catch { throw new Error("O claude.ai não deixou esta página baixar a foto do Unsplash. Use “Criar no Canva”, que leva as fotos do Unsplash direto para o Canva."); }
+      const file = new File([blob], `unsplash-${ph.id}.jpg`, { type: blob.type || "image/jpeg" });
+      const opt = await optimizeImage(file, 2160);
+      const up = await uploadAsset(p.assets, opt.file);
+      const dims = await imageSize(opt.file);
+      const id = newId();
+      const doc = clean({ kind: "IMAGE", title: (ph.description || "Foto Unsplash").slice(0, 80), assetId: up.id, url: up.url, mimeType: opt.file.type, size: opt.file.size, width: dims?.width, height: dims?.height,
+        tags: ["unsplash"], aiTags: [], aiDescription: ph.description, aiStatus: "DONE", favorite: false, folder: "Unsplash",
+        credit: { source: "UNSPLASH", author: ph.author, authorUrl: ph.authorUrl, pageUrl: ph.pageUrl, photoId: ph.id }, createdAt: now(), createdBy: p.userId });
+      await p.db!.doc(`clients/${client.id}/files/${id}`).set(doc);
+      await audit(p.db, p.userId, "file.unsplash", "ClientFile", `Foto do Unsplash adicionada ao banco (${creditText(ph)})`, { entityId: id, clientId: client.id });
+      toast.ok(`Foto adicionada ao banco do cliente. ${creditText(ph)}.`);
+      onImported({ id, ...doc } as unknown as ClientFile);
+    } catch (e) { setErr(e instanceof Error && !(e as { code?: string }).code ? e.message : unsplashErrorMessage(e) ?? assetErrorMessage(e, "a foto") ?? dbErrorMessage(e)); }
+    finally { setBusy(null); }
+  }
+  return (
+    <div className="stack-sm">
+      <form className="row wrap" onSubmit={(e) => { e.preventDefault(); void search(1); }}>
+        <input className="input grow" aria-label="Buscar no Unsplash" placeholder="Buscar fotos profissionais (ex.: reunião de equipe, salão de beleza)" value={q} onChange={(e) => setQ(e.target.value)} />
+        <select className="input input-narrow" aria-label="Orientação" value={orientation} onChange={(e) => setOrientation(e.target.value as typeof orientation)}>
+          <option value="portrait">Vertical</option><option value="squarish">Quadrada</option><option value="landscape">Horizontal</option><option value="">Qualquer</option>
+        </select>
+        <Button type="submit" busy={busy === "search"} disabled={!q.trim()}>Buscar</Button>
+      </form>
+      {err && <Notice tone="bad">{err}</Notice>}
+      {list && list.length === 0 && <p className="small muted">Nada encontrado. Tente palavras mais simples.</p>}
+      {list && list.length > 0 && (
+        <>
+          <div className="pick-grid">
+            {list.map((ph) => (
+              <button key={ph.id} className="pick-item stock-item" style={{ background: ph.color }} disabled={Boolean(busy)} onClick={() => void use(ph)} title={`${ph.description}\n${creditText(ph)}`} aria-label={`Usar foto: ${ph.description || ph.id}`}>
+                {ph.thumb && !broken.has(ph.id) ? <img src={ph.thumb} alt={ph.description} loading="lazy" onError={() => setBroken((b) => new Set(b).add(ph.id))} /> : <span className="stock-alt">{ph.description || "Foto"}</span>}
+                <span className="stock-credit">{busy === ph.id ? "Trazendo…" : ph.author}</span>
+              </button>
+            ))}
+          </div>
+          {broken.size > 0 && <p className="tiny muted">As miniaturas não carregaram nesta visualização; as descrições ajudam a escolher.</p>}
+          {list.length < total && <Button small variant="ghost" busy={busy === "search"} onClick={() => void search(page + 1)}>Mais fotos</Button>}
+        </>
+      )}
+      <p className="tiny muted">Fotos do Unsplash (licença gratuita). Ao escolher, ela entra no banco do cliente na pasta “Unsplash”, com o crédito do fotógrafo.</p>
+    </div>
   );
 }
 
