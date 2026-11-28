@@ -13,6 +13,9 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./planning": "./src/planning.ts"
+    "./planning": "./src/planning.ts",
+    "./alerts": "./src/alerts.ts",
+    "./workflow": "./src/workflow.ts",
+    "./planning-base": "./src/planning-base.ts"
   }
 }

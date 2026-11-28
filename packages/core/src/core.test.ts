@@ -132,3 +132,23 @@ describe("planejamento", () => {
     expect(isDateInMonth("2027-01-01", 2026, 12)).toBe(false);
   });
 });
+
+import { checkPlanConfig, DEFAULT_PLAN_CONFIG } from "./planning-base";
+
+describe("validação leve do planejamento (app do Claude)", () => {
+  it("aceita a configuração padrão e recusa as mesmas coisas que o schema", () => {
+    expect(checkPlanConfig(DEFAULT_PLAN_CONFIG)).toBeNull();
+    expect(planConfigSchema.safeParse(DEFAULT_PLAN_CONFIG).success).toBe(true);
+    const bad = [
+      { ...DEFAULT_PLAN_CONFIG, funnel: { top: 50, middle: 30, bottom: 30 } },
+      { ...DEFAULT_PLAN_CONFIG, formats: [] },
+      { ...DEFAULT_PLAN_CONFIG, weekdays: [] },
+      { ...DEFAULT_PLAN_CONFIG, frequency: 0 },
+      { ...DEFAULT_PLAN_CONFIG, frequency: 61 },
+    ];
+    for (const c of bad) {
+      expect(checkPlanConfig(c)).not.toBeNull();
+      expect(planConfigSchema.safeParse(c).success).toBe(false);
+    }
+  });
+});

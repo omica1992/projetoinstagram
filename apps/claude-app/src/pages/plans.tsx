@@ -1,0 +1,464 @@
+import {
+  CONTENT_TYPE_LABELS, CONTENT_TYPES, daysInMonth, DEFAULT_PLAN_CONFIG, FORMAT_LABELS, FORMATS, FUNNEL_LABELS, FUNNEL_STAGES, MONTH_LABELS,
+  OBJECTIVE_LABELS, OBJECTIVES, checkPlanConfig, WEEKDAY_LABELS, type PlanConfig,
+} from "@mibia/core/planning-base";
+import { useApp } from "../app";
+import { FIELD_LABELS, generatePlanWithClaude, normalizeItems, planChat, regenerateFields, type ChatOperation, type EditableField, type PlanItem, type PlanProgress } from "../lib/ai";
+import { audit, clean, newId, now } from "../lib/data";
+import { useKnowledge } from "../lib/knowledge";
+import type { Content, Plan } from "../lib/model";
+import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
+import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
+
+const { useState, useRef, useEffect } = React;
+
+export const PLAN_STATUS: Record<Plan["status"], { label: string; tone: "neutral" | "info" | "warn" | "good" }> = {
+  DRAFT: { label: "Rascunho", tone: "neutral" }, GENERATING: { label: "Gerando", tone: "info" }, IN_REVIEW: { label: "Em revisão", tone: "warn" }, APPROVED: { label: "Aprovado", tone: "good" },
+};
+export const FORMAT_CLASS: Record<string, string> = { FEED: "fmt-feed", CAROUSEL: "fmt-carousel", REELS: "fmt-reels", STORIES: "fmt-stories", PHOTO: "fmt-photo" };
+
+export function toItem(c: Content): PlanItem & { id: string } {
+  const b = c.body ?? {};
+  return {
+    id: c.id, title: c.title, theme: c.theme ?? "", date: c.date ?? "", format: c.format, objective: c.objective ?? "ALCANCE",
+    funnelStage: c.funnelStage ?? "TOP", contentType: c.contentType ?? "EDUCATIVO", audience: b.audience ?? "", hook: b.hook ?? "",
+    approach: b.approach ?? "", centralMessage: b.centralMessage ?? "", cta: b.cta ?? "", rationale: b.rationale ?? "", outline: b.outline ?? [],
+  };
+}
+
+/** Monta o documento de conteúdo a partir de uma pauta, guardando versão (nada é sobrescrito sem histórico). */
+export function itemToContent(item: PlanItem, base: Partial<Content>, by: string | null, source: "AI" | "HUMAN", note: string): Partial<Content> {
+  const body = { audience: item.audience, hook: item.hook, approach: item.approach, centralMessage: item.centralMessage, cta: item.cta, rationale: item.rationale, outline: item.outline };
+  const prev = base.versions ?? [];
+  const n = (prev[prev.length - 1]?.n ?? 0) + 1;
+  return {
+    ...base, title: item.title, theme: item.theme, date: item.date, format: item.format, objective: item.objective, funnelStage: item.funnelStage,
+    contentType: item.contentType, body, updatedAt: now(),
+    versions: [...prev, { n, at: now(), by, source, note, snapshot: { title: item.title, body } }].slice(-20),
+  };
+}
+
+// ───────────────────────── Lista ─────────────────────────
+
+export function PlansPage() {
+  const { plans, clients, contents, go, p } = useApp();
+  const [creating, setCreating] = useState(false);
+  const sorted = [...plans.data].sort((a, b) => b.year - a.year || b.month - a.month);
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div><h1>Planejamento de conteúdo</h1><p className="muted">Calendários mensais por cliente, gerados com o Claude e aprovados pela equipe.</p></div>
+        {p.canWrite && <Button variant="primary" onClick={() => setCreating(true)} disabled={!clients.data.length}>Novo planejamento</Button>}
+      </div>
+      {plans.loading ? <Loading stale={plans.stale} /> : sorted.length === 0 ? (
+        <Empty title="Nenhum planejamento ainda" action={p.canWrite && clients.data.length > 0 && <Button variant="primary" onClick={() => setCreating(true)}>Criar o primeiro</Button>}>
+          {clients.data.length ? "Escolha um cliente e o mês; o Claude monta o calendário completo." : "Cadastre um cliente primeiro."}
+        </Empty>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Mês</th><th>Cliente</th><th>Status</th><th className="num">Pautas</th></tr></thead>
+            <tbody>
+              {sorted.map((pl) => (
+                <tr key={pl.id} className="clickable" onClick={() => go("plano-" + pl.id)}>
+                  <td><strong className="cap">{MONTH_LABELS[pl.month - 1]} {pl.year}</strong></td>
+                  <td>{clients.data.find((c) => c.id === pl.clientId)?.name ?? "—"}</td>
+                  <td><Badge tone={PLAN_STATUS[pl.status].tone}>{PLAN_STATUS[pl.status].label}</Badge></td>
+                  <td className="num">{contents.data.filter((c) => c.planId === pl.id && c.status !== "ARCHIVED").length}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {creating && <NewPlanModal onClose={() => setCreating(false)} />}
+    </div>
+  );
+}
+
+function ConfigForm({ value, onChange, disabled }: { value: PlanConfig; onChange: (c: PlanConfig) => void; disabled?: boolean }) {
+  const set = <K extends keyof PlanConfig>(k: K, v: PlanConfig[K]) => onChange({ ...value, [k]: v });
+  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const sum = value.funnel.top + value.funnel.middle + value.funnel.bottom;
+  const text = (k: "audience" | "themes" | "campaigns" | "toneOfVoice" | "cta" | "restrictions" | "notes", label: string, ph: string) => (
+    <Field label={label} id={"cfg-" + k}><textarea id={"cfg-" + k} rows={2} className="input" disabled={disabled} placeholder={ph} value={value[k] ?? ""} onChange={(e) => set(k, e.target.value || undefined)} /></Field>
+  );
+  return (
+    <fieldset className="stack" disabled={disabled}>
+      <div className="grid-2">
+        <Field label="Publicações no mês" id="cfg-freq"><input id="cfg-freq" type="number" min={1} max={60} className="input input-narrow" value={value.frequency} onChange={(e) => set("frequency", Number(e.target.value) || 1)} /></Field>
+        <div className="field"><span className="label">Dias para publicar</span>
+          <div className="row wrap">{WEEKDAY_LABELS.map((d, i) => <label key={d} className="check-pill"><input type="checkbox" checked={value.weekdays.includes(i)} onChange={() => set("weekdays", toggle(value.weekdays, i).sort())} />{d}</label>)}</div>
+        </div>
+      </div>
+      <div className="field"><span className="label">Formatos</span>
+        <div className="row wrap">{FORMATS.map((f) => <label key={f} className="check-pill"><input type="checkbox" checked={value.formats.includes(f)} onChange={() => set("formats", toggle(value.formats, f))} />{FORMAT_LABELS[f]}</label>)}</div>
+      </div>
+      <div className="field"><span className="label">Objetivos</span>
+        <div className="row wrap">{OBJECTIVES.map((o) => <label key={o} className="check-pill"><input type="checkbox" checked={value.objectives.includes(o)} onChange={() => set("objectives", toggle(value.objectives, o))} />{OBJECTIVE_LABELS[o]}</label>)}</div>
+      </div>
+      <div className="field"><span className="label">Funil (%)</span>
+        <div className="row wrap">
+          {(["top", "middle", "bottom"] as const).map((k) => (
+            <label key={k} className="row small">{FUNNEL_LABELS[k === "top" ? "TOP" : k === "middle" ? "MIDDLE" : "BOTTOM"]}
+              <input type="number" min={0} max={100} className="input input-tiny" aria-label={"Funil " + k} value={value.funnel[k]} onChange={(e) => set("funnel", { ...value.funnel, [k]: Number(e.target.value) || 0 })} />
+            </label>
+          ))}
+          <span className={cx("small", sum === 100 ? "text-good" : "text-bad")}>Total: {sum}%</span>
+        </div>
+      </div>
+      <div className="grid-2">
+        {text("audience", "Público / persona foco", "Vazio = público do cliente")}
+        {text("themes", "Temas obrigatórios", "Um por linha")}
+        {text("campaigns", "Campanhas, ofertas e lançamentos", "Ex.: Natal dia 15")}
+        {text("cta", "CTA esperado", "Ex.: pedir pelo WhatsApp")}
+        {text("toneOfVoice", "Ajuste de tom de voz", "Só se diferente do cadastrado")}
+        {text("restrictions", "Restrições deste mês", "Temas e abordagens proibidas")}
+      </div>
+      {text("notes", "Orientações complementares", "Qualquer informação extra")}
+    </fieldset>
+  );
+}
+
+const validateConfig = checkPlanConfig;
+
+function NewPlanModal({ onClose }: { onClose: () => void }) {
+  const { p, clients, plans, go } = useApp();
+  const next = new Date(); next.setMonth(next.getMonth() + 1);
+  const [clientId, setClientId] = useState(clients.data.find((c) => c.status === "ACTIVE")?.id ?? "");
+  const [period, setPeriod] = useState(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`);
+  const client = clients.data.find((c) => c.id === clientId);
+  const [config, setConfig] = useState<PlanConfig>({ ...DEFAULT_PLAN_CONFIG, frequency: client?.contractedPostsPerMonth || DEFAULT_PLAN_CONFIG.frequency });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function create() {
+    const [year, month] = period.split("-").map(Number);
+    if (!clientId) return setError("Escolha o cliente.");
+    if (!year || !month) return setError("Escolha o mês.");
+    const err = validateConfig(config); if (err) return setError(err);
+    const dup = plans.data.find((x) => x.clientId === clientId && x.year === year && x.month === month);
+    if (dup) return setError("Já existe planejamento deste cliente para este mês.");
+    setBusy(true);
+    try {
+      const id = newId();
+      await p.db!.doc(`plans/${id}`).set(clean({ clientId, year, month, status: "DRAFT", config, events: [], strategy: null, createdAt: now() }));
+      await audit(p.db, p.userId, "plan.create", "Plan", `Planejamento ${month}/${year} de "${client?.name}" criado`, { entityId: id, clientId });
+      onClose();
+      go("plano-" + id);
+    } catch (e) { setError(dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Modal title="Novo planejamento" onClose={onClose} wide>
+      <div className="stack">
+        {error && <Notice tone="bad">{error}</Notice>}
+        <div className="grid-2">
+          <Field label="Cliente" id="np-client"><select id="np-client" className="input" value={clientId} onChange={(e) => { setClientId(e.target.value); const c = clients.data.find((x) => x.id === e.target.value); if (c?.contractedPostsPerMonth) setConfig({ ...config, frequency: c.contractedPostsPerMonth }); }}>
+            {clients.data.filter((c) => c.status === "ACTIVE").map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select></Field>
+          <Field label="Mês" id="np-period"><input id="np-period" type="month" className="input" value={period} onChange={(e) => setPeriod(e.target.value)} /></Field>
+        </div>
+        <ConfigForm value={config} onChange={setConfig} />
+        <div className="row"><Button variant="primary" busy={busy} onClick={create}>Criar planejamento</Button><Button variant="ghost" onClick={onClose}>Cancelar</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
+// ───────────────────────── Detalhe ─────────────────────────
+
+export function PlanDetail({ id }: { id: string }) {
+  const { p, plans, clients, contents, skills, go } = useApp();
+  const plan = plans.data.find((x) => x.id === id);
+  const client = clients.data.find((c) => c.id === plan?.clientId);
+  const k = useKnowledge(plan?.clientId ?? null);
+  const [view, setView] = useState<"mes" | "lista">("mes");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [progress, setProgress] = useState<PlanProgress | null>(null);
+  const [editingConfig, setEditingConfig] = useState(false);
+  const abort = useRef<AbortController | null>(null);
+
+  if (plans.loading) return <Loading stale={plans.stale} />;
+  if (!plan || !client) return <Empty title="Planejamento não encontrado" action={<Button onClick={() => go("planejamento")}>Voltar</Button>} />;
+  const items = contents.data.filter((c) => c.planId === plan.id && c.status !== "ARCHIVED").sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
+  const ideas = items.filter((c) => c.status === "IDEA");
+  const editable = p.canWrite && plan.status !== "APPROVED";
+  const st = PLAN_STATUS[plan.status];
+  const generating = Boolean(progress);
+
+  async function generate() {
+    if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
+    if (!k.knowledge) return;
+    const err = validateConfig(plan!.config); if (err) return toast.err(err);
+    abort.current = new AbortController();
+    setProgress({ step: "Preparando o contexto do cliente…", done: [] });
+    try {
+      const result = await generatePlanWithClaude({ sample: p.sample, skills: skills.data, knowledge: { ...k.knowledge, history: k.knowledge.history.filter((c) => c.planId !== plan!.id) }, config: plan!.config, year: plan!.year, month: plan!.month, onProgress: setProgress, signal: abort.current.signal });
+      // Substitui as pautas ainda não aprovadas deste planejamento
+      for (const c of ideas) await p.db!.doc(`contents/${c.id}`).delete();
+      for (const [i, it] of result.items.entries()) {
+        await p.db!.doc(`contents/${newId()}`).set(clean(itemToContent(it, { clientId: client!.id, planId: plan!.id, status: "IDEA", position: i, priority: "MEDIUM", createdAt: now(), comments: [], approvals: [] }, p.userId, "AI", "Gerado pelo Claude")));
+      }
+      await p.db!.doc(`plans/${plan!.id}`).update(clean({ status: "IN_REVIEW", strategy: result.strategy, events: result.events, generationError: null }));
+      await audit(p.db, p.userId, "plan.generate", "Plan", `Claude gerou ${result.items.length} pautas (nota da revisão ${result.strategy.review?.score ?? "-"})`, { entityId: plan!.id, clientId: client!.id });
+      toast.ok(`${result.items.length} pautas criadas.`);
+    } catch (e) {
+      const msg = (e as { code?: string })?.code ? sampleErrorMessage(e) : dbErrorMessage(e);
+      if ((e as { code?: string })?.code !== "cancelled") toast.err(msg);
+      await p.db!.doc(`plans/${plan!.id}`).update({ generationError: msg }).catch(() => {});
+    } finally { setProgress(null); abort.current = null; }
+  }
+
+  async function approve() {
+    try {
+      for (const c of ideas) await p.db!.doc(`contents/${c.id}`).update({ status: "COPY", updatedAt: now() });
+      await p.db!.doc(`plans/${plan!.id}`).update({ status: "APPROVED", approvedAt: now(), approvedBy: p.userId });
+      await audit(p.db, p.userId, "plan.approve", "Plan", `Planejamento aprovado: ${ideas.length} pautas enviadas para a produção`, { entityId: plan!.id, clientId: client!.id });
+      toast.ok(`${ideas.length} pautas enviadas para a produção.`);
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+
+  const sel = items.find((c) => c.id === selected);
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div>
+          <a href="#planejamento" className="back" onClick={(e) => { e.preventDefault(); go("planejamento"); }}>← Planejamentos</a>
+          <h1 className="cap">{MONTH_LABELS[plan.month - 1]} {plan.year} <Badge tone={st.tone}>{generating ? "Gerando" : st.label}</Badge></h1>
+          <a href={"#cliente-" + client.id} className="muted" onClick={(e) => { e.preventDefault(); go("cliente-" + client.id); }}>{client.name}</a>
+        </div>
+        <div className="row wrap">
+          {editable && p.sample && !generating && (
+            ideas.length ? <ConfirmButton label="Gerar de novo com Claude" question="Substituir as pautas não aprovadas?" confirmLabel="Gerar" onConfirm={generate} />
+              : <Button variant="primary" onClick={generate}>Gerar com Claude</Button>
+          )}
+          {generating && <Button variant="ghost" onClick={() => abort.current?.abort()}>Parar</Button>}
+          {plan.status === "IN_REVIEW" && p.canWrite && ideas.length > 0 && !generating && (
+            <ConfirmButton variant="primary" label="Aprovar e enviar para produção" question={`Enviar ${ideas.length} pautas?`} confirmLabel="Aprovar" onConfirm={approve} />
+          )}
+        </div>
+      </div>
+
+      {progress && (
+        <Card title="Os agentes estão trabalhando" sub="Pode levar alguns minutos. Mantenha esta página aberta.">
+          <ul className="steps">
+            {progress.done.map((d) => <li key={d} className="step-done">{d}</li>)}
+            <li className="step-now"><span className="spinner" aria-hidden="true" />{progress.step}</li>
+          </ul>
+        </Card>
+      )}
+      {plan.generationError && !generating && <Notice tone="bad">A última geração falhou: {plan.generationError}</Notice>}
+      {plan.status === "APPROVED" && <Notice tone="good">Aprovado em {fmtDateTime(plan.approvedAt)}. As pautas estão na Produção.</Notice>}
+
+      {plan.strategy && (
+        <Card title="Estratégia do mês" sub={plan.strategy.positioningFocus}>
+          <div className="grid-3 small">
+            <div><p className="label">Objetivos</p><ul className="list">{plan.strategy.objectives?.map((o, i) => <li key={i}><strong>{o.goal}</strong> — {o.metric}</li>)}</ul></div>
+            <div><p className="label">Pilares</p><ul className="list">{plan.strategy.pillars?.map((x, i) => <li key={i}><strong>{x.name}</strong> — {x.description}</li>)}</ul></div>
+            <div><p className="label">Revisão do Claude</p>{plan.strategy.review ? <p><strong>{plan.strategy.review.score}/10.</strong> {plan.strategy.review.summary}</p> : <p className="muted">—</p>}
+              {plan.strategy.review?.issues?.length ? <ul className="list">{plan.strategy.review.issues.map((i, n) => <li key={n} className={i.severity === "blocking" ? "text-bad" : ""}>{i.item >= 0 ? `Pauta ${i.item + 1}: ` : ""}{i.problem}</li>)}</ul> : null}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      <div className="split">
+        <div className="stack grow-min">
+          <div className="row between wrap">
+            <div className="row"><button className={"pill" + (view === "mes" ? " pill-on" : "")} onClick={() => setView("mes")}>Mês</button><button className={"pill" + (view === "lista" ? " pill-on" : "")} onClick={() => setView("lista")}>Lista</button></div>
+            <span className="small muted">{items.length} pautas · {plan.events?.length ?? 0} datas</span>
+          </div>
+          {items.length === 0 && !generating ? (
+            <Empty title="Sem pautas ainda">{editable ? "Clique em “Gerar com Claude”. Ele lê a base do cliente, o histórico e as Skills e monta o calendário." : "Aguardando geração."}</Empty>
+          ) : view === "mes" ? <MonthGrid plan={plan} items={items} onPick={setSelected} /> : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>Data</th><th>Pauta</th><th>Formato</th><th>Funil</th><th>Objetivo</th></tr></thead>
+                <tbody>{items.map((c) => (
+                  <tr key={c.id} className="clickable" onClick={() => setSelected(c.id)}>
+                    <td className="mono small">{fmtDate(c.date)}</td><td><strong>{c.title}</strong><div className="small muted">{c.theme}</div></td>
+                    <td><span className={"fmt " + FORMAT_CLASS[c.format]}>{FORMAT_LABELS[c.format]}</span></td>
+                    <td>{c.funnelStage ? FUNNEL_LABELS[c.funnelStage] : "—"}</td><td>{OBJECTIVE_LABELS[c.objective as keyof typeof OBJECTIVE_LABELS] ?? c.objective}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          )}
+          {editable && (
+            <Card title="Configuração do planejamento" actions={!editingConfig && <Button small onClick={() => setEditingConfig(true)}>Editar</Button>}>
+              {editingConfig ? <ConfigEditor plan={plan} onDone={() => setEditingConfig(false)} /> : (
+                <p className="small muted">{plan.config.frequency} publicações · {plan.config.formats.map((f) => FORMAT_LABELS[f]).join(", ")} · funil {plan.config.funnel.top}/{plan.config.funnel.middle}/{plan.config.funnel.bottom} · {plan.config.weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ")}</p>
+              )}
+            </Card>
+          )}
+        </div>
+        <div className="side stack">
+          {editable && plan.status === "IN_REVIEW" && p.sample && k.knowledge && <PlanChat plan={plan} items={ideas} knowledge={k.knowledge} />}
+          {(plan.events?.length ?? 0) > 0 && (
+            <Card title="Datas do mês"><ul className="plain-list small">{plan.events!.map((e, i) => <li key={i}><span className="mono muted">{e.date.slice(8)}/{e.date.slice(5, 7)}</span> {e.title}</li>)}</ul></Card>
+          )}
+        </div>
+      </div>
+      {sel && k.knowledge && <ItemModal plan={plan} content={sel} knowledge={k.knowledge} editable={editable && sel.status === "IDEA"} onClose={() => setSelected(null)} />}
+    </div>
+  );
+}
+
+function MonthGrid({ plan, items, onPick }: { plan: Plan; items: Content[]; onPick: (id: string) => void }) {
+  const first = new Date(plan.year, plan.month - 1, 1).getDay();
+  const total = daysInMonth(plan.year, plan.month);
+  const cells: (number | null)[] = [...Array(first).fill(null), ...Array.from({ length: total }, (_, i) => i + 1)];
+  while (cells.length % 7) cells.push(null);
+  const iso = (d: number) => `${plan.year}-${String(plan.month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  return (
+    <div className="cal-wrap">
+      <div className="cal">
+        {WEEKDAY_LABELS.map((d) => <div key={d} className="cal-head">{d}</div>)}
+        {cells.map((d, i) => (
+          <div key={i} className={cx("cal-cell", !d && "cal-empty")}>
+            {d && <span className="cal-day">{d}</span>}
+            {d && plan.events?.filter((e) => e.date === iso(d)).map((e, n) => <span key={n} className="cal-event" title={e.title}>★ {e.title}</span>)}
+            {d && items.filter((c) => c.date === iso(d)).map((c) => (
+              <button key={c.id} className={"cal-item " + FORMAT_CLASS[c.format]} title={c.title} onClick={() => onPick(c.id)}>{FORMAT_LABELS[c.format]} · {c.title}</button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ConfigEditor({ plan, onDone }: { plan: Plan; onDone: () => void }) {
+  const { p } = useApp();
+  const [config, setConfig] = useState<PlanConfig>(plan.config);
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    const err = validateConfig(config); if (err) return toast.err(err);
+    setBusy(true);
+    try { await p.db!.doc(`plans/${plan.id}`).update(clean({ config })); toast.ok("Configuração salva. Gere de novo para aplicar."); onDone(); }
+    catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  return <div className="stack"><ConfigForm value={config} onChange={setConfig} /><div className="row"><Button variant="primary" busy={busy} onClick={save}>Salvar</Button><Button variant="ghost" onClick={onDone}>Cancelar</Button></div></div>;
+}
+
+function ItemModal({ plan, content, knowledge, editable, onClose }: { plan: Plan; content: Content; knowledge: NonNullable<ReturnType<typeof useKnowledge>["knowledge"]>; editable: boolean; onClose: () => void }) {
+  const { p, skills } = useApp();
+  const [item, setItem] = useState(() => toItem(content));
+  const [busy, setBusy] = useState(false);
+  const [fields, setFields] = useState<EditableField[]>([]);
+  const [instruction, setInstruction] = useState("");
+  const [regen, setRegen] = useState(false);
+  useEffect(() => setItem(toItem(content)), [content.updatedAt]);
+  const set = <K extends keyof PlanItem>(k: K, v: PlanItem[K]) => setItem({ ...item, [k]: v });
+  async function save() {
+    setBusy(true);
+    try {
+      const [fixed] = normalizeItems([item], { ...plan.config, frequency: 1 }, plan.year, plan.month);
+      await p.db!.doc(`contents/${content.id}`).update(clean(itemToContent(fixed, content, p.userId, "HUMAN", "Edição manual")));
+      toast.ok("Pauta salva (nova versão).");
+    } catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  async function regenerate() {
+    if (!fields.length) return toast.err("Marque os campos que o Claude deve reescrever.");
+    setRegen(true);
+    try {
+      const changes = await regenerateFields(p.sample!, skills.data, knowledge, toItem(content), fields, instruction);
+      const allowed = Object.fromEntries(fields.map((f) => [f, (changes as Record<string, unknown>)[f]]).filter(([, v]) => v !== undefined));
+      const next = { ...toItem(content), ...allowed } as PlanItem;
+      await p.db!.doc(`contents/${content.id}`).update(clean(itemToContent(next, content, p.userId, "AI", `Claude reescreveu: ${fields.map((f) => FIELD_LABELS[f]).join(", ")}`)));
+      toast.ok("Campos regenerados; o resto foi preservado.");
+      setFields([]);
+    } catch (e) { toast.err(sampleErrorMessage(e)); } finally { setRegen(false); }
+  }
+  const area = (k: "hook" | "approach" | "centralMessage" | "cta" | "audience" | "rationale", label: string) => (
+    <Field label={label} id={"it-" + k}><textarea id={"it-" + k} rows={2} className="input" disabled={!editable} value={item[k]} onChange={(e) => set(k, e.target.value)} /></Field>
+  );
+  return (
+    <Modal title={content.title} onClose={onClose} wide>
+      <div className="split">
+        <div className="stack grow-min">
+          <div className="grid-2">
+            <Field label="Título interno" id="it-title"><input id="it-title" className="input" disabled={!editable} value={item.title} onChange={(e) => set("title", e.target.value)} /></Field>
+            <Field label="Tema" id="it-theme"><input id="it-theme" className="input" disabled={!editable} value={item.theme} onChange={(e) => set("theme", e.target.value)} /></Field>
+            <Field label="Data" id="it-date"><input id="it-date" type="date" className="input" disabled={!editable} value={item.date} onChange={(e) => set("date", e.target.value)} /></Field>
+            <Field label="Formato" id="it-format"><select id="it-format" className="input" disabled={!editable} value={item.format} onChange={(e) => set("format", e.target.value as PlanItem["format"])}>{FORMATS.map((f) => <option key={f} value={f}>{FORMAT_LABELS[f]}</option>)}</select></Field>
+            <Field label="Funil" id="it-funnel"><select id="it-funnel" className="input" disabled={!editable} value={item.funnelStage} onChange={(e) => set("funnelStage", e.target.value as PlanItem["funnelStage"])}>{FUNNEL_STAGES.map((f) => <option key={f} value={f}>{FUNNEL_LABELS[f]}</option>)}</select></Field>
+            <Field label="Tipo" id="it-type"><select id="it-type" className="input" disabled={!editable} value={item.contentType} onChange={(e) => set("contentType", e.target.value)}>{CONTENT_TYPES.map((f) => <option key={f} value={f}>{CONTENT_TYPE_LABELS[f]}</option>)}</select></Field>
+          </div>
+          {area("hook", "Gancho principal")}{area("approach", "Abordagem criativa")}{area("centralMessage", "Mensagem central")}{area("cta", "CTA")}{area("audience", "Público-alvo")}{area("rationale", "Justificativa estratégica")}
+          <Field label="Estrutura (slides, cenas ou telas — uma por linha)" id="it-outline"><textarea id="it-outline" rows={4} className="input" disabled={!editable} value={item.outline.join("\n")} onChange={(e) => set("outline", e.target.value.split("\n"))} /></Field>
+          {editable && <div className="row"><Button variant="primary" busy={busy} onClick={save}>Salvar pauta</Button></div>}
+        </div>
+        <div className="side stack">
+          {editable && p.sample && (
+            <Card title="Regenerar com Claude" sub="Só os campos marcados mudam">
+              <div className="row wrap">{(Object.keys(FIELD_LABELS) as EditableField[]).map((f) => (
+                <label key={f} className="check-pill"><input type="checkbox" checked={fields.includes(f)} onChange={() => setFields(fields.includes(f) ? fields.filter((x) => x !== f) : [...fields, f])} />{FIELD_LABELS[f]}</label>
+              ))}</div>
+              <input className="input" style={{ marginTop: 8 }} aria-label="Orientação" placeholder="Orientação (opcional): mais curto, mais comercial…" value={instruction} onChange={(e) => setInstruction(e.target.value)} />
+              <Button style={{ marginTop: 8 }} busy={regen} onClick={regenerate}>{regen ? "O Claude está reescrevendo…" : "Regenerar"}</Button>
+            </Card>
+          )}
+          <Card title="Histórico">
+            <ul className="plain-list tiny">{[...(content.versions ?? [])].reverse().map((v) => <li key={v.n}>v{v.n} · {v.source === "AI" ? "Claude" : "manual"} · {v.note} · {fmtDateTime(v.at)}</li>)}</ul>
+          </Card>
+          {editable && <ConfirmButton variant="danger" label="Remover pauta" question="Remover do planejamento?" confirmLabel="Remover" onConfirm={async () => { await p.db!.doc(`contents/${content.id}`).update({ status: "ARCHIVED", updatedAt: now() }); onClose(); }} />}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+const SUGGESTIONS = ["Gere mais ideias para o mês", "Transforme um feed em carrossel", "Crie uma abordagem mais comercial", "Distribua melhor os conteúdos no funil", "Sugira conteúdos com potencial de compartilhamento"];
+
+function PlanChat({ plan, items, knowledge }: { plan: Plan; items: Content[]; knowledge: NonNullable<ReturnType<typeof useKnowledge>["knowledge"]> }) {
+  const { p, skills } = useApp();
+  const [turns, setTurns] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight }); }, [turns.length, busy]);
+  async function send(msg: string) {
+    if (!msg.trim() || busy) return;
+    const next = [...turns, { role: "user" as const, content: msg.trim() }];
+    setTurns(next); setText(""); setBusy(true);
+    try {
+      const r = await planChat(p.sample!, skills.data, knowledge, plan.config, plan.year, plan.month, items.map(toItem), next.slice(-12));
+      const byId = new Map(items.map((c) => [c.id, c]));
+      const applied: string[] = [];
+      for (const op of (r.operations ?? []) as ChatOperation[]) {
+        // O sistema valida cada operação: só pautas deste planejamento, ainda em ideia
+        if (op.action === "UPDATE" && op.id && byId.has(op.id) && op.changes) {
+          const cur = byId.get(op.id)!;
+          const [fixed] = normalizeItems([{ ...toItem(cur), ...op.changes } as PlanItem], { ...plan.config, frequency: 1 }, plan.year, plan.month);
+          await p.db!.doc(`contents/${op.id}`).update(clean(itemToContent(fixed, cur, p.userId, "AI", `Chat: ${msg.slice(0, 80)}`)));
+          applied.push(`atualizei "${cur.title}"`);
+        } else if (op.action === "REMOVE" && op.id && byId.has(op.id)) {
+          await p.db!.doc(`contents/${op.id}`).update({ status: "ARCHIVED", updatedAt: now() });
+          applied.push(`removi "${byId.get(op.id)!.title}"`);
+        } else if (op.action === "ADD" && op.item?.title) {
+          const [fixed] = normalizeItems([op.item], { ...plan.config, frequency: 1 }, plan.year, plan.month);
+          await p.db!.doc(`contents/${newId()}`).set(clean(itemToContent(fixed, { clientId: plan.clientId, planId: plan.id, status: "IDEA", position: 999, priority: "MEDIUM", createdAt: now(), comments: [], approvals: [] }, p.userId, "AI", `Chat: ${msg.slice(0, 80)}`)));
+          applied.push(`adicionei "${fixed.title}"`);
+        }
+      }
+      setTurns([...next, { role: "assistant", content: (r.reply ?? "") + (applied.length ? `\n\nFeito: ${applied.join("; ")}.` : "") }]);
+      if (applied.length) await audit(p.db, p.userId, "plan.chat", "Plan", `Chat: ${msg.slice(0, 120)} → ${applied.join("; ")}`, { entityId: plan.id, clientId: plan.clientId });
+    } catch (e) {
+      setTurns([...next, { role: "assistant", content: sampleErrorMessage(e) }]);
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="card chat">
+      <header className="card-head"><div><h2 className="card-title">Chat do planejamento</h2><p className="small muted">O Claude mexe só no que você pedir.</p></div></header>
+      <div className="chat-list" ref={list}>
+        {turns.length === 0 && SUGGESTIONS.map((s) => <button key={s} className="suggestion" onClick={() => send(s)}>{s}</button>)}
+        {turns.map((t, i) => <div key={i} className={t.role === "user" ? "bubble bubble-me" : "bubble"}>{t.content}</div>)}
+        {busy && <div className="bubble muted">Pensando…</div>}
+      </div>
+      <form className="chat-form" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
+        <textarea id="chat-input" className="input" rows={2} aria-label="Mensagem" placeholder="Ex.: troque a pauta do dia 10 por algo de Natal" value={text} disabled={busy}
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(text); } }} />
+        <Button variant="primary" type="submit" busy={busy}>Enviar</Button>
+      </form>
+    </div>
+  );
+}

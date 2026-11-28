@@ -1,0 +1,17 @@
+{
+  "name": "@mibia/claude-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma de marketing hospedada dentro do Claude (artifact do claude.ai)",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@mibia/core": "workspace:*",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.25.12",
+    "pdfjs-dist": "3.11.174"
+  }
+}

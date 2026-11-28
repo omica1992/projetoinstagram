@@ -1,0 +1,594 @@
+import { useApp } from "../app";
+import { analyzeImage, summarizeDocument } from "../lib/ai";
+import { audit, clean, newId, now } from "../lib/data";
+import { ANALYZABLE, DOC_TYPES, extractText, formatBytes, IMAGE_TYPES, imageSize, uploadAsset } from "../lib/files";
+import { useKnowledge } from "../lib/knowledge";
+import type { Brand, BrandColor, Client, ClientFile, FileKind, Profile, Reference } from "../lib/model";
+import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
+import { Badge, Button, Card, ConfirmButton, Empty, Field, fmtDate, Loading, Modal, Notice, Tabs, toast } from "../ui/kit";
+
+const { useState, useMemo } = React;
+
+const PROFILE_FIELDS: { key: keyof Profile; label: string; rows?: number; list?: boolean; hint?: string }[] = [
+  { key: "businessDescription", label: "Descrição do negócio", rows: 3 },
+  { key: "productsServices", label: "Produtos e serviços", rows: 3 },
+  { key: "differentiators", label: "Diferenciais competitivos", rows: 2 },
+  { key: "region", label: "Região de atuação", rows: 1 },
+  { key: "website", label: "Site e redes sociais", rows: 2 },
+  { key: "marketingGoals", label: "Objetivos de marketing", rows: 2 },
+  { key: "positioning", label: "Posicionamento", rows: 2 },
+  { key: "targetAudience", label: "Público-alvo", rows: 2 },
+  { key: "personas", label: "Personas", rows: 3, hint: "Uma por linha: nome, perfil, dores e desejos" },
+  { key: "toneOfVoice", label: "Tom de voz", rows: 2 },
+  { key: "language", label: "Linguagem utilizada", rows: 2 },
+  { key: "recommendedWords", label: "Palavras recomendadas", rows: 2, list: true, hint: "Separadas por vírgula ou uma por linha" },
+  { key: "forbiddenWords", label: "Palavras e abordagens proibidas", rows: 2, list: true, hint: "A IA nunca usará estes termos" },
+  { key: "communicationRestrictions", label: "Restrições de comunicação", rows: 2 },
+  { key: "objections", label: "Principais objeções dos clientes", rows: 2 },
+  { key: "currentOffers", label: "Ofertas e campanhas vigentes", rows: 2 },
+  { key: "mainCompetitors", label: "Principais concorrentes", rows: 2 },
+];
+const COMPLETENESS: (keyof Profile)[] = ["businessDescription", "productsServices", "differentiators", "region", "marketingGoals", "positioning", "targetAudience", "toneOfVoice", "forbiddenWords", "objections"];
+
+export function completeness(p?: Profile) {
+  if (!p) return 0;
+  const n = COMPLETENESS.filter((k) => { const v = p[k]; return Array.isArray(v) ? v.length > 0 : typeof v === "string" && v.trim() !== ""; }).length;
+  return Math.round((n / COMPLETENESS.length) * 100);
+}
+const toList = (v: string) => v.split(/[\n,;]/).map((s) => s.trim()).filter(Boolean);
+
+// ───────────────────────── Lista ─────────────────────────
+
+export function ClientsPage() {
+  const { clients, contents, go, p } = useApp();
+  const [creating, setCreating] = useState(false);
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div><h1>Clientes</h1><p className="muted">Cada cliente tem a própria base de conhecimento, usada pelo Claude em todas as tarefas.</p></div>
+        {p.canWrite && <Button variant="primary" onClick={() => setCreating(true)}>Novo cliente</Button>}
+      </div>
+      {clients.loading ? <Loading stale={clients.stale} /> : clients.data.length === 0 ? (
+        <Empty title="Nenhum cliente ainda" action={p.canWrite && <Button variant="primary" onClick={() => setCreating(true)}>Cadastrar o primeiro cliente</Button>}>
+          Comece pelo nome e segmento; depois preencha a base de conhecimento.
+        </Empty>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Cliente</th><th>Segmento</th><th>Status</th><th>Base de conhecimento</th><th className="num">Conteúdos</th></tr></thead>
+            <tbody>
+              {clients.data.map((c) => {
+                const pct = completeness(c.profile);
+                return (
+                  <tr key={c.id} className="clickable" onClick={() => go("cliente-" + c.id)}>
+                    <td><a href={"#cliente-" + c.id} onClick={(e) => e.preventDefault()}><strong>{c.name}</strong></a></td>
+                    <td className="muted">{c.segment || "—"}</td>
+                    <td><Badge tone={c.status === "ACTIVE" ? "good" : "neutral"}>{c.status === "ACTIVE" ? "Ativo" : c.status === "PAUSED" ? "Pausado" : "Arquivado"}</Badge></td>
+                    <td><div className="meter" title={`${pct}%`}><div style={{ width: `${Math.max(3, pct)}%` }} className={pct >= 80 ? "meter-good" : pct >= 50 ? "meter-warn" : "meter-bad"} /></div><span className="small muted">{pct}%</span></td>
+                    <td className="num">{contents.data.filter((x) => x.clientId === c.id && x.status !== "ARCHIVED").length}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {creating && <NewClientModal onClose={() => setCreating(false)} />}
+    </div>
+  );
+}
+
+function NewClientModal({ onClose }: { onClose: () => void }) {
+  const { p, go } = useApp();
+  const [form, setForm] = useState({ name: "", segment: "", posts: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (form.name.trim().length < 2) return setError("Informe o nome da empresa.");
+    setBusy(true);
+    try {
+      const id = newId();
+      await p.db!.doc(`clients/${id}`).set(clean({ name: form.name.trim(), segment: form.segment.trim() || undefined, status: "ACTIVE", contractedPostsPerMonth: form.posts ? Number(form.posts) : null, profile: {}, brand: { colors: [] }, createdAt: now(), updatedAt: now() }));
+      await audit(p.db, p.userId, "client.create", "Client", `Cliente "${form.name.trim()}" cadastrado`, { entityId: id, clientId: id });
+      toast.ok("Cliente cadastrado.");
+      onClose();
+      go("cliente-" + id);
+    } catch (err) {
+      setError(dbErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal title="Novo cliente" onClose={onClose}>
+      <form onSubmit={save} className="stack">
+        {error && <Notice tone="bad">{error}</Notice>}
+        <Field label="Nome da empresa" id="nc-name"><input id="nc-name" className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus /></Field>
+        <Field label="Segmento" id="nc-seg"><input id="nc-seg" className="input" value={form.segment} onChange={(e) => setForm({ ...form, segment: e.target.value })} placeholder="Ex.: padaria artesanal, clínica odontológica" /></Field>
+        <Field label="Publicações contratadas por mês" id="nc-posts" hint="Usado nos alertas de frequência"><input id="nc-posts" type="number" min={0} className="input input-narrow" value={form.posts} onChange={(e) => setForm({ ...form, posts: e.target.value })} /></Field>
+        <div className="row"><Button variant="primary" type="submit" busy={busy}>Cadastrar</Button><Button variant="ghost" type="button" onClick={onClose}>Cancelar</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+// ───────────────────────── Detalhe ─────────────────────────
+
+type Tab = "base" | "identidade" | "imagens" | "documentos" | "referencias" | "preferencias";
+
+export function ClientDetail({ id }: { id: string }) {
+  const { clients, go } = useApp();
+  const k = useKnowledge(id);
+  const [tab, setTab] = useState<Tab>("base");
+  const client = clients.data.find((c) => c.id === id);
+  if (clients.loading) return <Loading stale={clients.stale} />;
+  if (!client) return <Empty title="Cliente não encontrado" action={<Button onClick={() => go("clientes")}>Voltar para clientes</Button>} />;
+  const images = k.files.filter((f) => f.kind === "IMAGE" || f.kind === "VIDEO");
+  const docs = k.files.filter((f) => f.kind === "DOCUMENT");
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div>
+          <a href="#clientes" className="back" onClick={(e) => { e.preventDefault(); go("clientes"); }}>← Clientes</a>
+          <h1>{client.name}</h1>
+          <p className="muted">{client.segment || "Segmento não informado"} · base {completeness(client.profile)}% completa</p>
+        </div>
+        <Button onClick={() => go("planejamento")}>Planejamentos</Button>
+      </div>
+      <Tabs<Tab> value={tab} onChange={setTab} tabs={[
+        { value: "base", label: "Base de conhecimento" },
+        { value: "identidade", label: "Identidade visual" },
+        { value: "imagens", label: "Banco de imagens", count: images.length },
+        { value: "documentos", label: "Documentos", count: docs.length },
+        { value: "referencias", label: "Referências", count: k.references.length },
+        { value: "preferencias", label: "Aprendizados", count: k.preferences.filter((x) => x.active).length },
+      ]} />
+      {tab === "base" && <ProfileTab client={client} />}
+      {tab === "identidade" && <BrandTab client={client} files={k.files} />}
+      {tab === "imagens" && <ImagesTab client={client} files={images} />}
+      {tab === "documentos" && <DocumentsTab client={client} files={docs} />}
+      {tab === "referencias" && <ReferencesTab client={client} refs={k.references} />}
+      {tab === "preferencias" && <PreferencesTab client={client} />}
+    </div>
+  );
+}
+
+function ProfileTab({ client }: { client: Client }) {
+  const { p } = useApp();
+  const initial = useMemo(() => Object.fromEntries(PROFILE_FIELDS.map((f) => {
+    const v = client.profile?.[f.key];
+    return [f.key, Array.isArray(v) ? v.join("\n") : (v ?? "")];
+  })) as Record<string, string>, [client.id]);
+  const [form, setForm] = useState(initial);
+  const [basics, setBasics] = useState({ name: client.name, segment: client.segment ?? "", posts: String(client.contractedPostsPerMonth ?? ""), status: client.status });
+  const [busy, setBusy] = useState(false);
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial) || basics.name !== client.name || basics.segment !== (client.segment ?? "") || basics.posts !== String(client.contractedPostsPerMonth ?? "") || basics.status !== client.status;
+  async function save() {
+    if (basics.name.trim().length < 2) return toast.err("Informe o nome da empresa.");
+    setBusy(true);
+    try {
+      const profile: Profile = Object.fromEntries(PROFILE_FIELDS.map((f) => [f.key, f.list ? toList(form[f.key]) : form[f.key].trim()]));
+      await p.db!.doc(`clients/${client.id}`).update(clean({ name: basics.name.trim(), segment: basics.segment.trim(), contractedPostsPerMonth: basics.posts ? Number(basics.posts) : null, status: basics.status, profile, updatedAt: now() }));
+      await audit(p.db, p.userId, "client.knowledge.update", "Client", `Base de conhecimento de "${basics.name}" atualizada`, { entityId: client.id, clientId: client.id });
+      toast.ok("Base de conhecimento salva.");
+    } catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  const ro = !p.canWrite;
+  return (
+    <div className="stack">
+      <Card title="Dados básicos">
+        <div className="grid-3">
+          <Field label="Nome" id="cb-name"><input id="cb-name" className="input" disabled={ro} value={basics.name} onChange={(e) => setBasics({ ...basics, name: e.target.value })} /></Field>
+          <Field label="Segmento" id="cb-seg"><input id="cb-seg" className="input" disabled={ro} value={basics.segment} onChange={(e) => setBasics({ ...basics, segment: e.target.value })} /></Field>
+          <div className="grid-2">
+            <Field label="Posts/mês" id="cb-posts"><input id="cb-posts" type="number" min={0} className="input" disabled={ro} value={basics.posts} onChange={(e) => setBasics({ ...basics, posts: e.target.value })} /></Field>
+            <Field label="Status" id="cb-status"><select id="cb-status" className="input" disabled={ro} value={basics.status} onChange={(e) => setBasics({ ...basics, status: e.target.value as Client["status"] })}><option value="ACTIVE">Ativo</option><option value="PAUSED">Pausado</option><option value="ARCHIVED">Arquivado</option></select></Field>
+          </div>
+        </div>
+      </Card>
+      <Card title="Base de conhecimento" sub="O Claude consulta tudo isto antes de criar qualquer conteúdo deste cliente.">
+        <div className="grid-2">
+          {PROFILE_FIELDS.map((f) => (
+            <Field key={f.key} label={f.label} id={"pf-" + f.key} hint={f.hint}>
+              <textarea id={"pf-" + f.key} className="input" rows={f.rows ?? 2} disabled={ro} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+            </Field>
+          ))}
+        </div>
+      </Card>
+      {!ro && <div className="savebar"><Button variant="primary" onClick={save} busy={busy} disabled={!dirty}>{dirty ? "Salvar alterações" : "Tudo salvo"}</Button></div>}
+    </div>
+  );
+}
+
+const VISUAL_KINDS: { value: FileKind; label: string }[] = [
+  { value: "LOGO", label: "Logos e versões" }, { value: "GRAPHIC_ELEMENT", label: "Elementos gráficos" }, { value: "TEXTURE", label: "Texturas e padrões" },
+  { value: "ICON", label: "Ícones" }, { value: "FRAME", label: "Molduras" }, { value: "TEMPLATE", label: "Templates aprovados" },
+  { value: "FONT", label: "Fontes" }, { value: "APPROVED_DESIGN", label: "Designs aprovados" }, { value: "REJECTED_DESIGN", label: "Designs rejeitados" },
+];
+
+function BrandTab({ client, files }: { client: Client; files: ClientFile[] }) {
+  const { p } = useApp();
+  const [brand, setBrand] = useState<Brand>(() => ({ colors: [], ...client.brand }));
+  const [busy, setBusy] = useState(false);
+  const colors = brand.colors ?? [];
+  const setColor = (i: number, patch: Partial<BrandColor>) => setBrand({ ...brand, colors: colors.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  async function save() {
+    const bad = colors.find((c) => !/^#[0-9a-fA-F]{6}$/.test(c.hex));
+    if (bad) return toast.err(`Cor "${bad.name || bad.hex}" fora do formato #RRGGBB.`);
+    setBusy(true);
+    try {
+      await p.db!.doc(`clients/${client.id}`).update(clean({ brand: { ...brand, colors: colors.map((c) => ({ ...c, hex: c.hex.toUpperCase() })) }, updatedAt: now() }));
+      await audit(p.db, p.userId, "client.brand.update", "Client", `Identidade visual de "${client.name}" atualizada`, { entityId: client.id, clientId: client.id });
+      toast.ok("Identidade visual salva.");
+    } catch (e) { toast.err(dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  const rgb = (hex: string) => { if (!/^#[0-9a-f]{6}$/i.test(hex)) return ""; const n = parseInt(hex.slice(1), 16); return `RGB ${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`; };
+  const ro = !p.canWrite;
+  const visual = files.filter((f) => VISUAL_KINDS.some((k) => k.value === f.kind));
+  return (
+    <div className="stack">
+      <Card title="Paleta de cores">
+        <div className="stack-sm">
+          {colors.map((c, i) => (
+            <div key={i} className="color-row">
+              <input type="color" aria-label="Cor" disabled={ro} value={/^#[0-9a-f]{6}$/i.test(c.hex) ? c.hex : "#000000"} onChange={(e) => setColor(i, { hex: e.target.value.toUpperCase() })} />
+              <input className="input mono input-narrow" aria-label="HEX" disabled={ro} value={c.hex} onChange={(e) => setColor(i, { hex: e.target.value })} />
+              <input className="input" aria-label="Nome da cor" disabled={ro} placeholder="Nome" value={c.name} onChange={(e) => setColor(i, { name: e.target.value })} />
+              <select className="input input-narrow" aria-label="Papel" disabled={ro} value={c.role} onChange={(e) => setColor(i, { role: e.target.value as BrandColor["role"] })}>
+                <option value="primary">Primária</option><option value="secondary">Secundária</option><option value="accent">Destaque</option><option value="neutral">Neutra</option>
+              </select>
+              <span className="small muted mono">{rgb(c.hex)}</span>
+              {!ro && <button className="icon-btn" aria-label="Remover cor" onClick={() => setBrand({ ...brand, colors: colors.filter((_, j) => j !== i) })}>✕</button>}
+            </div>
+          ))}
+          {!ro && <Button small onClick={() => setBrand({ ...brand, colors: [...colors, { name: "", hex: "#000000", role: colors.length ? "secondary" : "primary" }] })}>Adicionar cor</Button>}
+        </div>
+      </Card>
+      <Card title="Tipografia e estilo">
+        <div className="grid-2">
+          <Field label="Tipografia principal" id="br-f1"><input id="br-f1" className="input" disabled={ro} value={brand.primaryFont ?? ""} onChange={(e) => setBrand({ ...brand, primaryFont: e.target.value })} /></Field>
+          <Field label="Tipografia secundária" id="br-f2"><input id="br-f2" className="input" disabled={ro} value={brand.secondaryFont ?? ""} onChange={(e) => setBrand({ ...brand, secondaryFont: e.target.value })} /></Field>
+          <Field label="Estilo gráfico" id="br-g"><textarea id="br-g" className="input" rows={2} disabled={ro} value={brand.graphicStyle ?? ""} onChange={(e) => setBrand({ ...brand, graphicStyle: e.target.value })} /></Field>
+          <Field label="Estilo fotográfico" id="br-p"><textarea id="br-p" className="input" rows={2} disabled={ro} value={brand.photographicStyle ?? ""} onChange={(e) => setBrand({ ...brand, photographicStyle: e.target.value })} /></Field>
+        </div>
+        <Field label="Diretrizes visuais" id="br-v" hint="Regras de composição e o que evitar"><textarea id="br-v" className="input" rows={3} disabled={ro} value={brand.visualGuidelines ?? ""} onChange={(e) => setBrand({ ...brand, visualGuidelines: e.target.value })} /></Field>
+        {!ro && <div className="row" style={{ marginTop: 12 }}><Button variant="primary" busy={busy} onClick={save}>Salvar identidade visual</Button></div>}
+      </Card>
+      <Card title="Biblioteca visual" sub="Logos, elementos, templates e exemplos aprovados ou rejeitados">
+        <Uploader client={client} kinds={VISUAL_KINDS} accept="image/*,.ttf,.otf,.woff,.woff2,application/pdf" />
+        {VISUAL_KINDS.map((k) => {
+          const items = visual.filter((f) => f.kind === k.value);
+          return items.length ? (
+            <div key={k.value} style={{ marginTop: 16 }}>
+              <h3 className="h3">{k.label} <span className="muted">· {items.length}</span></h3>
+              <div className="gallery">{items.map((f) => <FileCard key={f.id} client={client} file={f} contain />)}</div>
+            </div>
+          ) : null;
+        })}
+      </Card>
+    </div>
+  );
+}
+
+function Uploader({ client, kinds, accept, folder }: { client: Client; kinds: { value: FileKind; label: string }[]; accept: string; folder?: string }) {
+  const { p } = useApp();
+  const [kind, setKind] = useState<FileKind>(kinds[0].value);
+  const [tags, setTags] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!p.canWrite) return null;
+  if (!p.assets) return <Notice tone="warn">Envio de arquivos disponível só para quem tem acesso de edição (Editor) a esta página.</Notice>;
+  async function onFiles(list: FileList | null) {
+    if (!list?.length) return;
+    setBusy(true); setError("");
+    let ok = 0;
+    for (const file of Array.from(list)) {
+      try {
+        const isDoc = kind === "DOCUMENT";
+        if (isDoc && !DOC_TYPES.includes(file.type)) throw new Error(`"${file.name}": envie PDF, Word (.docx) ou texto. Planilhas e apresentações: exporte em PDF.`);
+        if (kind === "IMAGE" && !IMAGE_TYPES.includes(file.type)) throw new Error(`"${file.name}" não é uma imagem aceita (JPG, PNG, GIF, WEBP, SVG).`);
+        const up = await uploadAsset(p.assets!, file);
+        const dims = await imageSize(file);
+        const fid = newId();
+        let hasText = false;
+        if (isDoc) {
+          const text = await extractText(file, file.type).catch(() => null);
+          if (text) { await p.db!.doc(`clients/${client.id}/texts/${fid}`).set({ text }); hasText = true; }
+        }
+        const analyzable = ANALYZABLE.includes(file.type) && kind !== "FONT";
+        await p.db!.doc(`clients/${client.id}/files/${fid}`).set(clean({
+          kind, title: file.name.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: file.type || "application/octet-stream", size: file.size,
+          width: dims?.width, height: dims?.height, tags: toList(tags).map((t) => t.toLowerCase()), aiTags: [],
+          aiStatus: isDoc ? (hasText ? "PENDING" : "SKIPPED") : analyzable ? "PENDING" : "SKIPPED", favorite: false, folder: folder || undefined, hasText, createdAt: now(), createdBy: p.userId,
+        }));
+        ok++;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : dbErrorMessage(e));
+      }
+    }
+    if (ok) {
+      await audit(p.db, p.userId, "file.upload", "File", `${ok} arquivo(s) enviados para "${client.name}"`, { clientId: client.id });
+      toast.ok(`${ok} arquivo(s) enviados.${kind === "DOCUMENT" ? " Use “Resumir com Claude” para colocá-los no contexto." : ""}`);
+    }
+    setBusy(false);
+  }
+  return (
+    <div className="uploader">
+      {error && <Notice tone="bad">{error}</Notice>}
+      <div className="row wrap">
+        {kinds.length > 1 && (
+          <select className="input input-narrow" aria-label="Tipo de arquivo" value={kind} onChange={(e) => setKind(e.target.value as FileKind)}>
+            {kinds.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+          </select>
+        )}
+        {kind !== "DOCUMENT" && <input className="input" aria-label="Tags" placeholder="Tags (opcional): produto, equipe, fachada" value={tags} onChange={(e) => setTags(e.target.value)} />}
+        <label className={"btn btn-primary" + (busy ? " is-busy" : "")}>
+          {busy ? "Enviando…" : "Escolher arquivos"}
+          <input type="file" multiple accept={accept} hidden disabled={busy} onChange={(e) => { void onFiles(e.target.files); e.target.value = ""; }} />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function FileCard({ client, file, contain, onAnalyze }: { client: Client; file: ClientFile; contain?: boolean; onAnalyze?: () => void }) {
+  const { p } = useApp();
+  const ref = p.db!.doc(`clients/${client.id}/files/${file.id}`);
+  const isImg = file.mimeType.startsWith("image/");
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(file.title);
+  const [tags, setTags] = useState((file.tags ?? []).join(", "));
+  async function remove() {
+    try {
+      await ref.delete();
+      if (file.kind === "DOCUMENT") await p.db!.doc(`clients/${client.id}/texts/${file.id}`).delete().catch(() => {});
+      await p.assets?.delete(file.assetId).catch(() => {});
+      await audit(p.db, p.userId, "file.delete", "File", `Arquivo "${file.title}" excluído`, { clientId: client.id, entityId: file.id });
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  async function saveEdit() {
+    try { await ref.update({ title: title.trim() || file.title, tags: toList(tags).map((t) => t.toLowerCase()) }); setEditing(false); } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  return (
+    <div className="file-card">
+      <a href={file.url} target="_blank" rel="noreferrer" className={"thumb" + (contain ? " thumb-contain" : "")}>
+        {isImg ? <img src={file.url} alt={file.aiDescription || file.title} loading="lazy" /> : <span className="thumb-icon">{file.mimeType.includes("pdf") ? "PDF" : file.kind === "FONT" ? "Aa" : "ARQ"}</span>}
+        {file.aiStatus === "PENDING" && isImg && <span className="thumb-badge"><Badge tone="info">Sem análise</Badge></span>}
+      </a>
+      <div className="file-meta">
+        {editing ? (
+          <div className="stack-sm">
+            <input className="input" aria-label="Título" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input className="input" aria-label="Tags" value={tags} onChange={(e) => setTags(e.target.value)} />
+            <div className="row"><Button small variant="primary" onClick={saveEdit}>Salvar</Button><Button small variant="ghost" onClick={() => setEditing(false)}>Cancelar</Button></div>
+          </div>
+        ) : (
+          <>
+            <div className="row between">
+              <strong className="truncate" title={file.title}>{file.title}</strong>
+              {p.canWrite && <button className={"star" + (file.favorite ? " star-on" : "")} aria-label={file.favorite ? "Remover dos favoritos" : "Marcar como favorita"} onClick={() => ref.update({ favorite: !file.favorite }).catch((e) => toast.err(dbErrorMessage(e)))}>★</button>}
+            </div>
+            {file.aiDescription && <p className="small muted clamp2">{file.aiDescription}</p>}
+            <div className="chips">
+              {(file.tags ?? []).map((t) => <span key={"m" + t} className="chip">{t}</span>)}
+              {(file.aiTags ?? []).filter((t) => !(file.tags ?? []).includes(t)).slice(0, 8).map((t) => <span key={"a" + t} className="chip chip-ai" title="Tag do Claude">{t}</span>)}
+            </div>
+            <p className="tiny muted">{file.width ? `${file.width}×${file.height} · ` : ""}{formatBytes(file.size)} · {fmtDate(file.createdAt)}</p>
+            {p.canWrite && (
+              <div className="row small">
+                <button className="link" onClick={() => setEditing(true)}>Editar</button>
+                {onAnalyze && isImg && file.aiStatus !== "SKIPPED" && <button className="link" onClick={onAnalyze}>{file.aiStatus === "DONE" ? "Reanalisar" : "Analisar com Claude"}</button>}
+                <span className="grow" />
+                <ConfirmButton small variant="ghost" label="Excluir" question="Excluir?" confirmLabel="Excluir" onConfirm={remove} />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ImagesTab({ client, files }: { client: Client; files: ClientFile[] }) {
+  const { p } = useApp();
+  const [q, setQ] = useState("");
+  const [onlyFav, setOnlyFav] = useState(false);
+  const [running, setRunning] = useState<string | null>(null);
+  const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
+  const shown = files.filter((f) => (!onlyFav || f.favorite) && words.every((w) => [f.title, f.aiDescription ?? "", ...(f.tags ?? []), ...(f.aiTags ?? [])].some((s) => s.toLowerCase().includes(w))));
+  const pending = files.filter((f) => f.aiStatus === "PENDING" && ANALYZABLE.includes(f.mimeType));
+
+  async function analyze(list: ClientFile[]) {
+    if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
+    for (const [i, f] of list.entries()) {
+      setRunning(`Analisando ${i + 1} de ${list.length}…`);
+      try {
+        const blob = await (await fetch(f.url)).blob();
+        const r = await analyzeImage(p.sample, blob, f.title);
+        await p.db!.doc(`clients/${client.id}/files/${f.id}`).update({ aiDescription: r.description, aiTags: r.tags, aiStatus: "DONE" });
+      } catch (e) {
+        toast.err(`${f.title}: ${sampleErrorMessage(e)}`);
+        if ((e as { code?: string })?.code === "not_granted" || (e as { code?: string })?.code === "rate_limited") break;
+      }
+    }
+    setRunning(null);
+    await audit(p.db, p.userId, "file.analyze", "File", `${list.length} imagem(ns) analisadas pelo Claude`, { clientId: client.id });
+  }
+
+  return (
+    <div className="stack">
+      <Card title="Enviar imagens e vídeos" sub="O Claude descreve cada imagem e gera tags de pessoas, produtos e ambientes, usadas na busca e na criação dos conteúdos.">
+        <Uploader client={client} kinds={[{ value: "IMAGE", label: "Imagem" }, { value: "VIDEO", label: "Vídeo" }]} accept="image/*,video/mp4,video/quicktime,video/webm" />
+      </Card>
+      <div className="row wrap">
+        <input className="input grow" aria-label="Buscar imagens" placeholder="Buscar por título, descrição ou tag" value={q} onChange={(e) => setQ(e.target.value)} />
+        <label className="check"><input type="checkbox" checked={onlyFav} onChange={(e) => setOnlyFav(e.target.checked)} /> Só favoritas</label>
+        {p.canWrite && pending.length > 0 && <Button variant="primary" busy={Boolean(running)} onClick={() => analyze(pending)}>{running ?? `Analisar ${pending.length} com Claude`}</Button>}
+      </div>
+      {shown.length === 0 ? <Empty title={files.length ? "Nada encontrado" : "Nenhuma imagem ainda"}>{files.length ? "Tente outras palavras." : "Envie fotos de produtos, equipe, ambientes e bastidores."}</Empty> : (
+        <div className="gallery">{shown.map((f) => <FileCard key={f.id} client={client} file={f} onAnalyze={() => analyze([f])} />)}</div>
+      )}
+    </div>
+  );
+}
+
+function DocumentsTab({ client, files }: { client: Client; files: ClientFile[] }) {
+  const { p } = useApp();
+  const [busyId, setBusyId] = useState<string | null>(null);
+  async function summarize(f: ClientFile) {
+    if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
+    setBusyId(f.id);
+    try {
+      const snap = await p.db!.doc(`clients/${client.id}/texts/${f.id}`).get();
+      const text = (snap.data()?.text as string) ?? "";
+      if (!text.trim()) throw Object.assign(new Error(), { code: "empty" });
+      const r = await summarizeDocument(p.sample, f.title, text);
+      await p.db!.doc(`clients/${client.id}/files/${f.id}`).update({ summary: r.summary, keyFacts: r.keyFacts, aiStatus: "DONE" });
+      await audit(p.db, p.userId, "document.summarize", "File", `Documento "${f.title}" resumido pelo Claude`, { clientId: client.id, entityId: f.id });
+      toast.ok("Resumo salvo no contexto do cliente.");
+    } catch (e) {
+      toast.err((e as { code?: string })?.code === "empty" ? "Este documento não tem texto extraível (pode ser um PDF escaneado)." : sampleErrorMessage(e));
+    } finally { setBusyId(null); }
+  }
+  return (
+    <div className="stack">
+      <Card title="Enviar documentos" sub="PDF, Word (.docx) e texto. O texto é extraído aqui mesmo; o resumo do Claude entra no contexto do cliente.">
+        <Uploader client={client} kinds={[{ value: "DOCUMENT", label: "Documento" }]} accept=".pdf,.docx,.txt,.md,.csv" />
+      </Card>
+      {files.length === 0 ? <Empty title="Nenhum documento">Materiais institucionais, tabelas de preço, apresentações em PDF.</Empty> : files.map((f) => (
+        <Card key={f.id} title={f.title} sub={`${formatBytes(f.size)} · ${fmtDate(f.createdAt)}`}
+          actions={<>
+            {f.aiStatus === "DONE" ? <Badge tone="good">No contexto</Badge> : f.aiStatus === "SKIPPED" ? <Badge>Sem texto extraível</Badge> : <Badge tone="info">Aguardando resumo</Badge>}
+            {p.canWrite && f.hasText && <Button small variant={f.aiStatus === "DONE" ? "ghost" : "primary"} busy={busyId === f.id} onClick={() => summarize(f)}>{f.aiStatus === "DONE" ? "Resumir de novo" : "Resumir com Claude"}</Button>}
+            <a className="btn btn-ghost btn-sm" href={f.url} target="_blank" rel="noreferrer">Abrir</a>
+          </>}>
+          {f.summary ? (
+            <div className="stack-sm">
+              <p>{f.summary}</p>
+              {f.keyFacts?.length ? <ul className="list">{f.keyFacts.map((k, i) => <li key={i}>{k}</li>)}</ul> : null}
+            </div>
+          ) : <p className="muted small">Sem resumo ainda.</p>}
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+const REF_TYPES: Record<Reference["type"], string> = { IMAGE: "Imagem", VIDEO: "Vídeo", POST_LINK: "Link de publicação", DESIGN: "Design", COPY: "Copy", CAMPAIGN: "Campanha" };
+
+function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) {
+  const { p } = useApp();
+  const blank = { type: "POST_LINK" as Reference["type"], title: "", url: "", content: "", theme: "", format: "", style: "", notes: "" };
+  const [form, setForm] = useState(blank);
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState<Reference["type"] | "">("");
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (form.title.trim().length < 2) return toast.err("Informe um título.");
+    if (form.url && !/^https:\/\//.test(form.url)) return toast.err("O link precisa começar com https://");
+    if (!form.url && !form.content && !file) return toast.err("Informe um link, um arquivo ou o texto da referência.");
+    setBusy(true);
+    try {
+      let fileUrl: string | undefined, fileMime: string | undefined;
+      if (file) { if (!p.assets) throw new Error("Envio de arquivos só para Editores."); const up = await uploadAsset(p.assets, file); fileUrl = up.url; fileMime = file.type; }
+      await p.db!.collection(`clients/${client.id}/references`).add(clean({ ...form, title: form.title.trim(), url: form.url || undefined, fileUrl, fileMime, createdAt: now() }));
+      await audit(p.db, p.userId, "reference.create", "Reference", `Referência "${form.title}" adicionada`, { clientId: client.id });
+      setForm(blank); setFile(null);
+      toast.ok("Referência salva.");
+    } catch (err) { toast.err(err instanceof Error && err.message ? err.message : dbErrorMessage(err)); } finally { setBusy(false); }
+  }
+  const shown = filter ? refs.filter((r) => r.type === filter) : refs;
+  return (
+    <div className="stack">
+      {p.canWrite && (
+        <Card title="Nova referência" sub="O Claude consulta as referências ao sugerir conteúdos e designs.">
+          <form onSubmit={save} className="stack-sm">
+            <div className="grid-3">
+              <Field label="Tipo" id="rf-type"><select id="rf-type" className="input" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as Reference["type"] })}>{Object.entries(REF_TYPES).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+              <Field label="Título" id="rf-title"><input id="rf-title" className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></Field>
+              <Field label="Link" id="rf-url"><input id="rf-url" className="input" placeholder="https://…" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} /></Field>
+              <Field label="Tema" id="rf-theme"><input id="rf-theme" className="input" value={form.theme} onChange={(e) => setForm({ ...form, theme: e.target.value })} /></Field>
+              <Field label="Formato" id="rf-format"><input id="rf-format" className="input" value={form.format} onChange={(e) => setForm({ ...form, format: e.target.value })} /></Field>
+              <Field label="Estilo" id="rf-style"><input id="rf-style" className="input" value={form.style} onChange={(e) => setForm({ ...form, style: e.target.value })} /></Field>
+            </div>
+            {(form.type === "COPY" || form.type === "CAMPAIGN") && <Field label="Texto da referência" id="rf-content"><textarea id="rf-content" className="input" rows={3} value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} /></Field>}
+            <Field label="Observações" id="rf-notes"><input id="rf-notes" className="input" placeholder="O que aproveitar desta referência" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+            <div className="row wrap">
+              {p.assets && <label className="btn btn-secondary">{file ? file.name : "Anexar imagem/vídeo/PDF"}<input type="file" hidden accept="image/*,video/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>}
+              <Button variant="primary" type="submit" busy={busy}>Salvar referência</Button>
+            </div>
+          </form>
+        </Card>
+      )}
+      <div className="row wrap">
+        <button className={"pill" + (!filter ? " pill-on" : "")} onClick={() => setFilter("")}>Todas</button>
+        {Object.entries(REF_TYPES).map(([v, l]) => <button key={v} className={"pill" + (filter === v ? " pill-on" : "")} onClick={() => setFilter(v as Reference["type"])}>{l}</button>)}
+      </div>
+      {shown.length === 0 ? <Empty title="Nenhuma referência">Guarde posts, campanhas, designs e textos de inspiração.</Empty> : (
+        <div className="grid-2">
+          {shown.map((r) => (
+            <div key={r.id} className="card card-pad stack-sm">
+              <div className="row between"><strong>{r.title}</strong><Badge tone="accent">{REF_TYPES[r.type]}</Badge></div>
+              {r.fileUrl && r.fileMime?.startsWith("image/") && <img src={r.fileUrl} alt={r.title} className="ref-img" />}
+              <p className="small muted">{[r.theme && `Tema: ${r.theme}`, r.format && `Formato: ${r.format}`, r.style && `Estilo: ${r.style}`].filter(Boolean).join(" · ")}</p>
+              {r.content && <p className="small pre">{r.content}</p>}
+              {r.notes && <p className="small">{r.notes}</p>}
+              <div className="row small">
+                {r.url && /^https:\/\//.test(r.url) && <a href={r.url} target="_blank" rel="noreferrer noopener">Abrir link</a>}
+                {r.fileUrl && <a href={r.fileUrl} target="_blank" rel="noreferrer">Abrir arquivo</a>}
+                <span className="grow" />
+                {p.canWrite && <ConfirmButton small variant="ghost" label="Excluir" question="Excluir?" confirmLabel="Excluir" onConfirm={async () => { await p.db!.doc(`clients/${client.id}/references/${r.id}`).delete(); }} />}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PreferencesTab({ client }: { client: Client }) {
+  const { p } = useApp();
+  const k = useKnowledge(client.id);
+  const [text, setText] = useState("");
+  const [cat, setCat] = useState("tom");
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    if (text.trim().length < 5) return;
+    try {
+      await p.db!.collection(`clients/${client.id}/preferences`).add({ category: cat, statement: text.trim(), source: "MANUAL", weight: 1, active: true, createdAt: now() });
+      setText("");
+      toast.ok("Aprendizado registrado.");
+    } catch (err) { toast.err(dbErrorMessage(err)); }
+  }
+  const prefs = [...k.preferences].sort((a, b) => b.weight - a.weight);
+  return (
+    <div className="stack">
+      <Card title="Aprendizados do cliente" sub="Gerados a partir das rejeições com motivo (Produção) ou registrados à mão. O Claude segue todos os ativos.">
+        {p.canWrite && (
+          <form onSubmit={add} className="row wrap" style={{ marginBottom: 16 }}>
+            <select className="input input-narrow" aria-label="Categoria" value={cat} onChange={(e) => setCat(e.target.value)}>
+              {["tom", "linguagem", "visual", "temas", "formato", "informação"].map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            <input className="input grow" aria-label="Novo aprendizado" placeholder="Ex.: evitar humor em posts sobre saúde" value={text} onChange={(e) => setText(e.target.value)} />
+            <Button type="submit" variant="primary">Adicionar</Button>
+          </form>
+        )}
+        {prefs.length === 0 ? <p className="muted">Nenhum aprendizado ainda.</p> : (
+          <ul className="plain-list">
+            {prefs.map((x) => (
+              <li key={x.id} className={"pref" + (x.active ? "" : " pref-off")}>
+                <Badge>{x.category}</Badge>
+                <span className="grow">{x.statement}</span>
+                <span className="tiny muted">{x.source === "FEEDBACK" ? `rejeições: ${x.weight}` : "manual"}</span>
+                {p.canWrite && <button className="link small" onClick={() => p.db!.doc(`clients/${client.id}/preferences/${x.id}`).update({ active: !x.active })}>{x.active ? "Desativar" : "Reativar"}</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+}

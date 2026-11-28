@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "jsx": "react",
+    "types": [
+      "node"
+    ],
+    "allowUmdGlobalAccess": true
+  },
+  "include": [
+    "src"
+  ]
+}
