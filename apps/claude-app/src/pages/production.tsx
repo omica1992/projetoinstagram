@@ -46,7 +46,9 @@ export function ProductionPage() {
   const [dragId, setDragId] = useState<string | null>(null);
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState("");
+  const [archivedView, setArchivedView] = useState(false);
   if (contents.loading) return <Loading stale={contents.stale} />;
+  if (archivedView) return <ArchivedView onBack={() => setArchivedView(false)} />;
   const today = new Date().toISOString().slice(0, 10);
   const cards = contents.data.filter((c) => KANBAN_COLUMNS.some((k) => k.status === c.status) && (!clientFilter || c.clientId === clientFilter));
   const clientName = (id: string) => clients.data.find((c) => c.id === id)?.name ?? "—";
@@ -99,7 +101,7 @@ export function ProductionPage() {
         } else {
           const to: ContentStatus = kind === "toDesign" ? "DESIGN" : kind === "toValidation" ? "VALIDATION" : kind === "toSchedule" ? "TO_SCHEDULE" : "ARCHIVED";
           if (to !== "ARCHIVED") validateMove({ from: c.status, to, canApprove: p.canWrite });
-          await ref.update({ status: to, updatedAt: now() });
+          await ref.update(to === "ARCHIVED" ? { status: to, archivedAt: now(), archivedFrom: c.status, updatedAt: now() } : { status: to, updatedAt: now() });
         }
         ok++;
       } catch (e) {
@@ -147,6 +149,7 @@ export function ProductionPage() {
           <option value="">Todos os clientes</option>
           {clients.data.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
+        <Button small variant="ghost" onClick={() => { setArchivedView(true); setSelected(new Set()); }}>🗄 Arquivados ({contents.data.filter((c) => c.status === "ARCHIVED").length})</Button>
         </div>
       </div>
       {sel.length > 0 && p.canWrite && (() => {
@@ -288,9 +291,16 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
   }
   async function archive() {
     try {
-      await ref.update({ status: "ARCHIVED", updatedAt: now() });
+      await ref.update({ status: "ARCHIVED", archivedAt: now(), archivedFrom: c.status, updatedAt: now() });
       await audit(p.db, p.userId, "content.archive", "Content", `"${c.title}" arquivado`, { entityId: c.id, clientId: c.clientId });
       toast.ok("Arquivado."); onClose();
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  async function removeForever() {
+    try {
+      await ref.delete();
+      await audit(p.db, p.userId, "content.delete", "Content", `"${c.title}" excluído definitivamente`, { entityId: c.id, clientId: c.clientId });
+      toast.ok("Conteúdo excluído."); onClose();
     } catch (e) { toast.err(dbErrorMessage(e)); }
   }
   async function copyCaption() {
@@ -345,6 +355,7 @@ function CardModal({ content: c, onClose, onMove, onGenerate, onSaveCopy, knowle
               {c.planId && <Button small variant="ghost" onClick={() => go("plano-" + c.planId)}>Ver no planejamento</Button>}
               <Button small variant="ghost" onClick={() => go("cliente-" + c.clientId)}>Ver cliente</Button>
               <ConfirmButton small variant="ghost" label="Arquivar" question="Arquivar este post?" confirmLabel="Arquivar" onConfirm={archive} />
+              <ConfirmButton small variant="ghost" label="Excluir" question="Excluir definitivamente? Não dá para desfazer." confirmLabel="Excluir" onConfirm={removeForever} />
             </div>
           )}
           {publishing && (
@@ -506,6 +517,106 @@ function ReelsScript({ copy, setCopy, ro }: { copy: Copy; setCopy: (c: Copy) => 
       {!ro && <Button small onClick={() => set({ scenes: [...scenes, { seconds: 3, narration: "", visual: "", onScreenText: "" }] })}>Adicionar cena</Button>}
       <Field label="Áudio / trilha" id="cp-audio"><input id="cp-audio" className="input" disabled={ro} value={sc.audio ?? ""} onChange={(e) => set({ audio: e.target.value })} /></Field>
       <Field label="Dicas de gravação" id="cp-tips" hint="Uma por linha"><textarea id="cp-tips" className="input" rows={3} disabled={ro} value={(sc.recordingTips ?? []).join("\n")} onChange={(e) => set({ recordingTips: e.target.value.split("\n") })} /></Field>
+    </div>
+  );
+}
+
+/** Itens arquivados: filtros por cliente, data e busca; restaurar ou excluir definitivamente (um a um ou em massa). */
+function ArchivedView({ onBack }: { onBack: () => void }) {
+  const { p, contents, clients } = useApp();
+  const [client, setClient] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [dateField, setDateField] = useState<"date" | "archivedAt">("date");
+  const [q, setQ] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const clientName = (id: string) => clients.data.find((c) => c.id === id)?.name ?? "—";
+  const when = (c: Content) => (dateField === "date" ? c.date ?? "" : (c.archivedAt ?? c.updatedAt ?? "").slice(0, 10));
+  const all = contents.data.filter((c) => c.status === "ARCHIVED");
+  const rows = all
+    .filter((c) => (!client || c.clientId === client) && (!from || when(c) >= from) && (!to || (when(c) && when(c) <= to)) && (!q || `${c.title} ${c.theme ?? ""}`.toLowerCase().includes(q.toLowerCase())))
+    .sort((a, b) => (b.archivedAt ?? b.updatedAt ?? "").localeCompare(a.archivedAt ?? a.updatedAt ?? ""));
+  const sel = rows.filter((c) => selected.has(c.id));
+  const allSel = rows.length > 0 && sel.length === rows.length;
+  const STATUS = Object.fromEntries(KANBAN_COLUMNS.map((k) => [k.status, k.label])) as Record<string, string>;
+  const restoreTo = (c: Content): ContentStatus => (c.archivedFrom && c.archivedFrom !== "ARCHIVED" ? c.archivedFrom : c.planId && !c.copy ? "IDEA" : "COPY");
+
+  async function run(kind: "restore" | "delete", list: Content[]) {
+    setBusy(kind);
+    let ok = 0;
+    for (const c of list) {
+      try {
+        const ref = p.db!.doc(`contents/${c.id}`);
+        if (kind === "restore") await ref.update({ status: restoreTo(c), archivedAt: null, archivedFrom: null, updatedAt: now() });
+        else await ref.delete();
+        ok++;
+      } catch (e) { toast.err(`${c.title}: ${dbErrorMessage(e)}`); }
+    }
+    await audit(p.db, p.userId, kind === "restore" ? "content.restore" : "content.delete", "Content", `${kind === "restore" ? "Restaurados" : "Excluídos definitivamente"}: ${ok} conteúdo(s)${list.length === 1 ? ` ("${list[0].title}")` : ""}`);
+    toast.ok(`${kind === "restore" ? "Restaurado(s)" : "Excluído(s)"}: ${ok}.`);
+    setSelected(new Set()); setBusy(null);
+  }
+
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div>
+          <button className="link small" onClick={onBack}>← Produção</button>
+          <h1>Arquivados</h1>
+          <p className="muted">Posts arquivados saem do Kanban e do planejamento, mas ficam guardados aqui. Restaure para voltar à etapa em que estavam ou exclua definitivamente.</p>
+        </div>
+      </div>
+      <div className="row wrap">
+        <input className="input grow" aria-label="Buscar arquivados" placeholder="Buscar por título ou tema" value={q} onChange={(e) => setQ(e.target.value)} />
+        <select className="input input-narrow" aria-label="Filtrar cliente" value={client} onChange={(e) => setClient(e.target.value)}>
+          <option value="">Todos os clientes</option>
+          {clients.data.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <select className="input input-narrow" aria-label="Filtrar pela data" value={dateField} onChange={(e) => setDateField(e.target.value as "date" | "archivedAt")}>
+          <option value="date">Data do post</option>
+          <option value="archivedAt">Data em que foi arquivado</option>
+        </select>
+        <label className="small row" style={{ gap: 4 }}>De <input type="date" className="input" aria-label="Data inicial" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="small row" style={{ gap: 4 }}>Até <input type="date" className="input" aria-label="Data final" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        {(client || from || to || q) && <Button small variant="ghost" onClick={() => { setClient(""); setFrom(""); setTo(""); setQ(""); }}>Limpar filtros</Button>}
+      </div>
+      {p.canWrite && sel.length > 0 && (
+        <div className="bulkbar" role="toolbar" aria-label="Ações para os arquivados selecionados">
+          <strong>{sel.length} selecionado(s)</strong>
+          <Button small variant="primary" busy={busy === "restore"} disabled={Boolean(busy)} onClick={() => run("restore", sel)}>Restaurar</Button>
+          <ConfirmButton small variant="danger" label="Excluir definitivamente" question={`Excluir ${sel.length} conteúdo(s)? Não dá para desfazer.`} confirmLabel="Excluir" onConfirm={() => run("delete", sel)} />
+          <Button small variant="ghost" onClick={() => setSelected(new Set())}>Limpar seleção</Button>
+        </div>
+      )}
+      {rows.length === 0 ? <Empty title={all.length ? "Nada com esses filtros" : "Nenhum item arquivado"}>{all.length ? "Ajuste os filtros." : "Quando você arquivar um post, ele aparece aqui."}</Empty> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr>
+              {p.canWrite && <th><input type="checkbox" aria-label="Selecionar todos os arquivados" checked={allSel} onChange={() => setSelected(allSel ? new Set() : new Set(rows.map((c) => c.id)))} /></th>}
+              <th>Data do post</th><th>Post</th><th>Formato</th><th>Cliente</th><th>Estava em</th><th>Arquivado em</th>{p.canWrite && <th></th>}
+            </tr></thead>
+            <tbody>{rows.map((c) => (
+              <tr key={c.id}>
+                {p.canWrite && <td><input type="checkbox" aria-label={"Selecionar " + c.title} checked={selected.has(c.id)} onChange={() => { const n = new Set(selected); n.has(c.id) ? n.delete(c.id) : n.add(c.id); setSelected(n); }} /></td>}
+                <td className="mono small nowrap">{fmtDate(c.date)}</td>
+                <td><strong>{c.title}</strong>{c.theme && <div className="small muted">{c.theme}</div>}</td>
+                <td><span className={"fmt " + FORMAT_CLASS[c.format]}>{FORMAT_LABELS[c.format]}</span></td>
+                <td className="small">{clientName(c.clientId)}</td>
+                <td className="small">{c.archivedFrom === "IDEA" ? "Planejamento" : STATUS[c.archivedFrom ?? ""] ?? "—"}</td>
+                <td className="small nowrap">{c.archivedAt ? fmtDateTime(c.archivedAt) : "—"}</td>
+                {p.canWrite && (
+                  <td className="nowrap">
+                    <Button small variant="ghost" disabled={Boolean(busy)} onClick={() => run("restore", [c])}>Restaurar</Button>
+                    <ConfirmButton small variant="ghost" label="Excluir" question="Excluir definitivamente?" confirmLabel="Excluir" onConfirm={() => run("delete", [c])} />
+                  </td>
+                )}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      <p className="small muted">{rows.length} de {all.length} arquivado(s).</p>
     </div>
   );
 }

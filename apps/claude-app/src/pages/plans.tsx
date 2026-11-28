@@ -465,7 +465,7 @@ function ItemModal({ plan, content, knowledge, editable, onClose, taken }: { tak
           <Card title="Histórico">
             <ul className="plain-list tiny">{[...(content.versions ?? [])].reverse().map((v) => <li key={v.n}>v{v.n} · {v.source === "AI" ? "Claude" : "manual"} · {v.note} · {fmtDateTime(v.at)}</li>)}</ul>
           </Card>
-          {editable && <ConfirmButton variant="danger" label="Remover pauta" question="Remover do planejamento?" confirmLabel="Remover" onConfirm={async () => { await p.db!.doc(`contents/${content.id}`).update({ status: "ARCHIVED", updatedAt: now() }); onClose(); }} />}
+          {editable && <ConfirmButton variant="danger" label="Remover pauta" question="Remover do planejamento?" confirmLabel="Remover" onConfirm={async () => { await p.db!.doc(`contents/${content.id}`).update({ status: "ARCHIVED", archivedAt: now(), archivedFrom: content.status, updatedAt: now() }); onClose(); }} />}
         </div>
       </div>
     </Modal>
@@ -504,7 +504,7 @@ function PlanChat({ plan, items, knowledge }: { plan: Plan; items: Content[]; kn
           await p.db!.doc(`contents/${op.id}`).update(clean(itemToContent(fixed, cur, p.userId, "AI", `Chat: ${msg.slice(0, 80)}`)));
           applied.push(`atualizei "${cur.title}"`);
         } else if (op.action === "REMOVE" && op.id && byId.has(op.id)) {
-          await p.db!.doc(`contents/${op.id}`).update({ status: "ARCHIVED", updatedAt: now() });
+          await p.db!.doc(`contents/${op.id}`).update({ status: "ARCHIVED", archivedAt: now(), archivedFrom: items.find((x) => x.id === op.id)?.status ?? "IDEA", updatedAt: now() });
           applied.push(`removi "${byId.get(op.id)!.title}"`);
         } else if (op.action === "ADD" && op.item?.title) {
           const [fixed] = normalizeItems([op.item], { ...plan.config, frequency: 1, formatCounts: undefined }, plan.year, plan.month);

@@ -64,6 +64,7 @@ export interface Content {
   id: string; clientId: string; planId?: string | null; status: ContentStatus; title: string; theme?: string; date?: string | null;
   format: Format; objective?: string; funnelStage?: Funnel; contentType?: string; priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string } | null;
+  archivedAt?: string | null; archivedFrom?: ContentStatus | null;
   designs?: Design[] | null; designAt?: string | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
 }
