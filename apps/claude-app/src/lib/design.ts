@@ -1,5 +1,6 @@
 import type { Brand, ClientFile, Format } from "./model";
 import { metaFromName, readFontMeta, WEIGHT_NAMES, type FontMeta } from "./fonts";
+import { ICONS } from "./icons";
 
 /**
  * Designs editáveis (seção 6.5): cada peça é um conjunto de camadas (texto, forma, imagem, logo),
@@ -7,7 +8,7 @@ import { metaFromName, readFontMeta, WEIGHT_NAMES, type FontMeta } from "./fonts
  */
 export interface DesignLayer {
   id: string;
-  type: "text" | "rect" | "ellipse" | "image";
+  type: "text" | "rect" | "ellipse" | "image" | "icon";
   name: string;
   x: number; y: number; w: number; h: number;
   // texto
@@ -21,6 +22,8 @@ export interface DesignLayer {
   shadow?: { color: string; blur: number; x: number; y: number; opacity: number } | null;
   // imagem (do banco do cliente ou logo)
   fileId?: string; fit?: "cover" | "contain";
+  // ícone (biblioteca Lucide): nome, cor do traço e espessura
+  icon?: string; strokeWidth?: number;
 }
 export interface Design { id: string; name: string; width: number; height: number; background: string; layers: DesignLayer[] }
 
@@ -43,7 +46,8 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
   const color = (c: unknown, d: string) => (typeof c === "string" && HEX.test(c) ? c.toUpperCase() : d);
   const layers = (Array.isArray(raw.layers) ? raw.layers : []).slice(0, 30).flatMap((l, i): DesignLayer[] => {
     if (!l || typeof l !== "object") return [];
-    const type = l.type === "text" || l.type === "rect" || l.type === "ellipse" || l.type === "image" ? l.type : null;
+    const type = l.type === "text" || l.type === "rect" || l.type === "ellipse" || l.type === "image" || l.type === "icon" ? l.type : null;
+    if (type === "icon" && (!l.icon || !ICONS[l.icon])) return []; // só ícones da biblioteca
     if (!type) return [];
     if (type === "image" && (!l.fileId || !fileIds.has(l.fileId))) return []; // nunca inventar imagem
     const sh = l.shadow && typeof l.shadow === "object" ? { color: color(l.shadow.color, "#000000"), blur: clamp(l.shadow.blur, 0, 120, 30), x: clamp(l.shadow.x, -80, 80, 0), y: clamp(l.shadow.y, -80, 80, 12), opacity: clamp(l.shadow.opacity, 0, 1, 0.35) } : null;
@@ -67,6 +71,7 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
       const st = l.stroke && typeof l.stroke === "object" ? { color: color(l.stroke.color, fallbackColor), width: clamp(l.stroke.width, 1, 40, 4) } : null;
       return [{ ...base, fill: color(l.fill, fallbackColor), radius: clamp(l.radius, 0, 600, 0), gradient: g, stroke: st }];
     }
+    if (type === "icon") return [{ ...base, icon: l.icon, color: color(l.color, fallbackColor), strokeWidth: clamp(l.strokeWidth, 0.5, 4, 2) }];
     return [{ ...base, fileId: l.fileId, fit: l.fit === "contain" ? "contain" : "cover", radius: clamp(l.radius, 0, 600, 0) }];
   });
   return { id: `d${idx}`, name: String(raw.name ?? `Peça ${idx + 1}`).slice(0, 60), width, height, background: color(raw.background, brand.colors?.find((c) => c.role === "neutral")?.hex ?? "#FFFFFF"), layers };
@@ -174,6 +179,40 @@ export function loadImage(url: string) {
   return imageCache.get(url)!;
 }
 
+const iconCache = new Map<string, Promise<HTMLImageElement>>();
+/** Ícone vetorial como imagem (SVG com a cor e a espessura pedidas), nítido em qualquer tamanho. */
+export function iconImage(name: string, color: string, stroke: number) {
+  const key = `${name}|${color}|${stroke}`;
+  if (!iconCache.has(key)) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${ICONS[name].svg}</svg>`;
+    iconCache.set(key, new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); }));
+  }
+  return iconCache.get(key)!;
+}
+
+/** Fontes do Google oferecidas no editor além das da identidade visual. */
+export const EXTRA_FONTS = ["Inter", "Montserrat", "Poppins", "Raleway", "DM Sans", "Manrope", "Plus Jakarta Sans", "Roboto", "Open Sans", "Lato",
+  "Playfair Display", "Cormorant Garamond", "Lora", "Libre Baskerville", "DM Serif Display", "Bebas Neue", "Oswald", "Anton", "Archivo Black", "Great Vibes", "Dancing Script"];
+const googleLoaded = new Set<string>();
+/** Carrega uma fonte do Google Fonts (todos os pesos que existirem) para usar no design. */
+export async function loadGoogleFont(family: string) {
+  if (googleLoaded.has(family)) return;
+  googleLoaded.add(family);
+  const fam = encodeURIComponent(family).replace(/%20/g, "+");
+  await Promise.all([100, 200, 300, 400, 500, 600, 700, 800, 900].map((w) => new Promise<void>((res) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet"; link.href = `https://fonts.googleapis.com/css2?family=${fam}:wght@${w}&display=swap`;
+    link.onload = () => res(); link.onerror = () => res(); setTimeout(res, 4000);
+    document.head.appendChild(link);
+  })));
+}
+/** Pesos disponíveis de uma família já carregada. */
+export function loadedWeights(family: string) {
+  const ws = new Set<number>();
+  document.fonts.forEach((f) => { if (f.family.replace(/["']/g, "").toLowerCase() === family.toLowerCase()) { const w = Number(f.weight); if (w) ws.add(w); } });
+  return [...ws].sort((a, b) => a - b);
+}
+
 function rgba(hex: string, a: number) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
@@ -236,6 +275,13 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
           ctx.drawImage(img, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
         } catch { /* imagem indisponível */ }
       }
+    } else if (l.type === "icon" && l.icon && ICONS[l.icon]) {
+      try {
+        const img = await iconImage(l.icon, l.color ?? "#000000", l.strokeWidth ?? 2);
+        applyShadow(ctx, l);
+        const side = Math.min(l.w, l.h);
+        ctx.drawImage(img, l.x + (l.w - side) / 2, l.y + (l.h - side) / 2, side, side);
+      } catch { /* ícone indisponível */ }
     } else if (l.type === "text" && l.text) {
       const size = l.fontSize ?? 48;
       const font = `${l.fontStyle === "italic" ? "italic " : ""}${l.fontWeight ?? 600} ${size}px "${l.fontFamily}"`;

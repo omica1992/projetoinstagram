@@ -215,6 +215,14 @@ button.chip { border: 1px solid var(--line); cursor: pointer; padding: 4px 10px;
 .jobs-panel { position: absolute; right: 0; top: calc(100% + 6px); width: min(360px, 90vw); max-height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); padding: 10px; z-index: 50; display: flex; flex-direction: column; gap: 8px; }
 .job { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .jobs-btn .spinner { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
+.pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; max-height: 340px; overflow: auto; }
+.pick-item { padding: 0; border: 2px solid transparent; border-radius: 6px; background: var(--surface-2); aspect-ratio: 1; overflow: hidden; cursor: pointer; }
+.pick-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pick-on { border-color: var(--accent); }
+.pick-actions { position: sticky; bottom: 0; background: var(--surface); padding-top: 6px; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; max-height: 300px; overflow: auto; }
+.icon-item { aspect-ratio: 1; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; padding: 10px; }
+.icon-item img { width: 100%; height: 100%; }
 .design-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x mandatory; }
 .strip-item { flex: 0 0 auto; width: 96px; display: flex; flex-direction: column; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; scroll-snap-align: start; text-align: left; color: var(--fg); font: inherit; }
 .strip-item:disabled { cursor: default; }
@@ -249,6 +257,26 @@ button.chip { border: 1px solid var(--line); cursor: pointer; padding: 4px 10px;
 .cal-day { font-size: .74rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cal-event { font-size: .7rem; color: var(--warn); background: var(--warn-soft); border-radius: 4px; padding: 1px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-item { text-align: left; border: 0; font: inherit; font-size: .72rem; font-weight: 500; border-radius: 4px; padding: 2px 5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-item-art { display: flex; flex-direction: column; gap: 2px; padding: 3px; white-space: normal; }
+.cal-thumb { width: 100%; aspect-ratio: 4 / 5; height: auto; object-fit: cover; border-radius: 3px; display: block; background: var(--surface-2); }
+.cal-item-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.cal-feed { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .cal-feed { grid-template-columns: 1fr; } }
+.feed-preview { display: flex; flex-direction: column; gap: 6px; }
+.phone { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 10px 6px; }
+.ig-head { display: flex; gap: 10px; align-items: center; padding: 0 6px 10px; }
+.ig-avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 700; border: 2px solid var(--accent); }
+.ig-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
+.ig-tile { position: relative; aspect-ratio: 3 / 4; padding: 0; border: 0; background: var(--surface-2); overflow: hidden; cursor: pointer; }
+.ig-tile[draggable="true"] { cursor: grab; }
+.ig-canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ig-empty { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 6px; text-align: left; }
+.ig-title { font-size: .62rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+.ig-date { position: absolute; left: 3px; bottom: 3px; background: rgba(0,0,0,.55); color: #fff; font-size: .58rem; padding: 0 4px; border-radius: 3px; }
+.ig-badge { position: absolute; right: 4px; top: 3px; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.6); font-size: .8rem; }
+.ig-over { outline: 3px solid var(--accent); outline-offset: -3px; }
+.ig-drag { opacity: .4; }
+.event-list li { padding: 3px 0; gap: 6px; }
 .cal-item:hover { outline: 2px solid var(--accent); }
 
 .chat { display: flex; flex-direction: column; height: 460px; }

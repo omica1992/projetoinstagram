@@ -907,8 +907,11 @@ function ReferencesTab({ client, refs }: { client: Client; refs: Reference[] }) 
   const shown = filter ? refs.filter((r) => r.type === filter) : refs;
   return (
     <div className="stack">
+      {refs.some((r) => r.url && !r.fileUrl && (r.type === "DESIGN" || r.type === "IMAGE")) && (
+        <Notice tone="warn">Algumas referências visuais são só links (ex.: Behance, Instagram). O Claude não consegue abrir sites — ele lê só o título e as observações. Para ele <strong>ver</strong> o design, anexe um print/imagem da referência (tipo “Design” ou “Imagem”).</Notice>
+      )}
       {p.canWrite && (
-        <Card title="Nova referência" sub="O Claude consulta as referências ao sugerir conteúdos e designs.">
+        <Card title="Nova referência" sub="O Claude consulta as referências ao sugerir conteúdos e designs. Referências de design com imagem anexada são vistas pelo Claude ao criar as artes.">
           <form onSubmit={save} className="stack-sm">
             <div className="grid-3">
               <Field label="Tipo" id="rf-type"><select id="rf-type" className="input" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as Reference["type"] })}>{Object.entries(REF_TYPES).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>

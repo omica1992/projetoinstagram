@@ -67,7 +67,7 @@ export interface Content {
   format: Format; objective?: string; funnelStage?: Funnel; contentType?: string; priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string } | null;
   archivedAt?: string | null; archivedFrom?: ContentStatus | null;
-  designs?: Design[] | null; designAt?: string | null; designReview?: { score: number; summary: string } | null; publishedAt?: string | null; publishedUrl?: string | null;
+  designs?: Design[] | null; designAt?: string | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
 }
 

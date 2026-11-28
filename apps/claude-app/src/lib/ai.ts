@@ -1,6 +1,7 @@
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
 import { designToPng, fontCatalogText, loadImage, sanitizeDesign, SIZES, type Design, type FontCatalog } from "./design";
+import { ICONS } from "./icons";
 import { checkDesign, toneLabel, tonesFor } from "./design-quality";
 import type { Client, ClientFile, Content, ContentBody, Copy, Format, Funnel, PlanEvent, Preference, Reference, Skill, SkillVersion, Strategy } from "./model";
 
@@ -400,6 +401,7 @@ const ART_DIRECTION = `## Padrão de qualidade (agência premium — inegociáve
 
 const LAYER_SHAPE = `{"type": "rect"|"ellipse", "name": string, "x": number, "y": number, "w": number, "h": number, "fill": "#RRGGBB", "radius": number, "opacity": number, "gradient": {"from": "#RRGGBB", "to": "#RRGGBB", "angle": number, "fromOpacity": number, "toOpacity": number} | null, "stroke": {"color": "#RRGGBB", "width": number} | null, "shadow": {"color": "#RRGGBB", "blur": number, "x": number, "y": number, "opacity": number} | null} | ` +
   `{"type": "image", "name": string, "fileId": string, "x": number, "y": number, "w": number, "h": number, "fit": "cover"|"contain", "radius": number, "opacity": number, "shadow": {...} | null} | ` +
+  `{"type": "icon", "name": string, "icon": string (nome da biblioteca de ícones), "x": number, "y": number, "w": number, "h": number, "color": "#RRGGBB", "strokeWidth": number (1–3), "opacity": number} | ` +
   `{"type": "text", "name": string, "text": string, "x": number, "y": number, "w": number, "h": number, "fontFamily": string, "fontSize": number, "fontWeight": number, "fontStyle": "normal"|"italic", "uppercase": boolean, "letterSpacing": number, "color": "#RRGGBB", "align": "left"|"center"|"right", "lineHeight": number, "shadow": {...} | null}`;
 
 /** Chama o Claude com imagens; se esta visualização recusar imagens, repete só com o texto. */
@@ -410,6 +412,19 @@ async function jsonWithImages<T>(sample: SampleFn, prompt: string, tier: Tier, i
     if (!["images_unavailable", "image_rejected", "too_large", "invalid_request"].includes((e as { code?: string })?.code ?? "")) throw e;
     return (await sample.json(prompt, { modelTier: tier })) as T;
   }
+}
+
+/** Cria UMA pauta para uma data comemorativa/sazonal do mês, no padrão do planejamento. */
+export async function createEventItem(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, config: PlanConfig, year: number, month: number, event: PlanEvent, date: string): Promise<PlanItem> {
+  const r = await askJson<{ item?: PlanItem }>(sample,
+    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-strategist", "hook-writer", "trend-researcher"])}\n\n${clientContext(knowledge, { references: false })}\n\n## Tarefa\n` +
+    `Crie UMA pauta para a data "${event.title}" (${event.date})${event.relevance ? ` — relevância: ${event.relevance}` : ""}, a ser publicada em ${date}. ` +
+    `Ligue a data ao negócio do cliente de forma autêntica (nada de "feliz dia" genérico); se for data sensível ou de causa, trate com respeito e sem promoção. ` +
+    `Use um dos formatos permitidos: ${config.formats.join(", ")}.\n\n${configText(config, year, month)}\n\nResponda só com JSON: {"item": ${ITEM_SHAPE}}`,
+    tierFor(skills, ["content-strategist"], "default"));
+  if (!r?.item?.title) throw new Error("O Claude não devolveu a pauta. Tente de novo.");
+  const [fixed] = normalizeItems([{ ...r.item, date }], { ...config, frequency: 1, formatCounts: undefined, flexibleDates: true }, year, month, [date]);
+  return { ...fixed, date };
 }
 
 export interface DesignResult { designs: Design[]; review?: { score: number; summary: string } }
@@ -432,9 +447,9 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
 
   // O Claude vê as referências visuais e os logos (dentro do limite de imagens desta visualização)
   const caps = await sample.limits().catch(() => null);
-  const maxImgs = Math.min(4, caps?.images?.maxCount ?? 0);
+  const maxImgs = Math.min(5, caps?.images?.maxCount ?? 0);
   const visuals: { label: string; url: string }[] = [
-    ...knowledge.references.filter((r) => r.fileUrl && (r.fileMime ?? "").startsWith("image/") && ["IMAGE", "DESIGN"].includes(r.type)).slice(0, 2).map((r) => ({ label: `referência visual "${r.title}"${r.notes ? ` (${r.notes})` : ""}`, url: r.fileUrl! })),
+    ...knowledge.references.filter((r) => r.fileUrl && (r.fileMime ?? "").startsWith("image/")).sort((a, b) => Number(b.type === "DESIGN") - Number(a.type === "DESIGN")).slice(0, 3).map((r) => ({ label: `referência visual "${r.title}"${r.notes ? ` (${r.notes})` : ""}`, url: r.fileUrl! })),
     ...files.filter((f) => f.kind === "LOGO").slice(0, 2).map((f) => ({ label: `logo ${f.id} "${f.title}" (mostrado sobre cinza)`, url: f.url })),
   ].slice(0, maxImgs);
   const blobs = (await Promise.all(visuals.map((v) => smallImage(v.url)))).map((b, i) => (b ? { b, label: visuals[i].label } : null)).filter(Boolean) as { b: Blob; label: string }[];
@@ -456,6 +471,7 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     (instruction ? `\n\nOrientação da equipe: ${instruction}` : "") +
     (blobs.length ? `\n\n## Imagens anexadas\n${blobs.map((x, i) => `Imagem ${i + 1}: ${x.label}`).join("\n")}` : "") +
     `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}` +
+    `\n\n## Ícones disponíveis (use com moderação, como apoio — nunca como enfeite gratuito)\n${Object.keys(ICONS).join(", ")}` +
     `\n\n## Arquivos visuais disponíveis (o tom indica sobre qual fundo cada um funciona)\n${fileList || "(nenhum — use só formas e texto)"}` +
     `\n\n## Copy aprovada para a arte\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
@@ -492,6 +508,29 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     }
   }
   return { designs };
+}
+
+/** Refaz UMA peça usando a foto escolhida pela equipe: o Claude vê a foto e ajusta a composição ao redor dela. */
+export async function adaptPieceWithPhoto(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, piece: Design, photo: ClientFile, fonts: FontCatalog, instruction = ""): Promise<Design> {
+  const files = designFiles(knowledge.files);
+  const brand = knowledge.client.brand ?? {};
+  const img = await smallImage(photo.url, 900);
+  const slugs = ["art-director", "graphic-designer"];
+  const prompt = `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n## Tarefa\nA equipe escolheu a foto anexada (id ${photo.id}${photo.aiDescription ? ` — ${photo.aiDescription}` : ""}) para esta peça "${piece.name}" (${piece.width}×${piece.height}px) do post "${c.title}" do cliente ${knowledge.client.name}.\n` +
+    `Refaça a peça usando ESSA foto com protagonismo e ajuste todo o resto ao redor dela: recorte/enquadramento (cover ou contain, posição e tamanho que valorizem o assunto da foto), degradê ou faixa para o texto ficar legível, posição dos textos fora das áreas importantes da foto (rostos, produto), cores da paleta que combinem com a foto. Mantenha os mesmos textos (mesmo conteúdo), as fontes da marca e a hierarquia.` +
+    (instruction ? `\nOrientação da equipe: ${instruction}` : "") +
+    `\n\n${ART_DIRECTION}\n\n## Identidade visual\n${clientContext(knowledge, { history: false, references: false }).split("## Identidade visual")[1]?.split("##")[0] ?? ""}` +
+    `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}\n\n## Ícones disponíveis\n${Object.keys(ICONS).join(", ")}` +
+    `\n\n## Peça atual (JSON)\n${JSON.stringify(piece).slice(0, 30000)}` +
+    `\n\nResponda só com JSON: {"design": {"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}} — a foto entra como camada {"type": "image", "fileId": "${photo.id}", ...}.`;
+  const r = await jsonWithImages<{ design?: Partial<Design> }>(sample, prompt, tierFor(skills, slugs, "complex"), img ? [img] : []);
+  if (!r?.design) throw new Error("O Claude não devolveu a peça ajustada. Tente de novo.");
+  const out = sanitizeDesign(r.design, c.format, brand, files.some((f) => f.id === photo.id) ? files : [photo, ...files], 0, fonts);
+  if (!out.layers.some((l) => l.fileId === photo.id)) {
+    // Garantia: se o Claude esquecer, a foto entra como fundo
+    out.layers.unshift({ id: "lfoto", type: "image", name: "Foto", x: 0, y: 0, w: out.width, h: out.height, fileId: photo.id, fit: "cover", opacity: 1 });
+  }
+  return { ...out, id: piece.id, name: piece.name };
 }
 
 export function emptyBody(): ContentBody {

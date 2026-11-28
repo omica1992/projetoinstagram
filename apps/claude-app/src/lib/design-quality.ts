@@ -164,6 +164,14 @@ export function checkDesign(d: Design, opts: { files: ClientFile[]; tones: Map<s
         }
       }
     }
+    // ── ícone: contraste da cor do traço com o fundo
+    if (l.type === "icon") {
+      const c = worstContrast(cur(), i, lumHex(l.color ?? "#000000"), tones);
+      if (c < 3) {
+        issues.push({ layerId: l.id, severity: "erro", message: `"${l.name}": ícone com pouco contraste (${c.toFixed(1)}:1)`, fixable: true });
+        if (fix) l.color = palette.map((h) => ({ h, c: worstContrast(cur(), i, lumHex(h), tones) })).sort((a, b) => b.c - a.c)[0].h;
+      }
+    }
     // ── logo / recorte: contraste com o que está atrás
     if (l.type === "image" && l.fileId) {
       const t = tones.get(l.fileId);

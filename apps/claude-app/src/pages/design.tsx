@@ -1,10 +1,13 @@
 import { statusAfterEdit, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
-import { designFiles, generateDesign } from "../lib/ai";
+import { adaptPieceWithPhoto, designFiles, generateDesign } from "../lib/ai";
 import type { ClientKnowledge } from "../lib/ai";
 import { audit, clean, now } from "../lib/data";
-import { drawDesign, designToPng, layerAt, loadBrandFonts, nearestWeight, SIZES, type Design, type DesignLayer, type FontCatalog } from "../lib/design";
+import { drawDesign, designToPng, EXTRA_FONTS, iconImage, layerAt, loadBrandFonts, loadedWeights, loadGoogleFont, nearestWeight, SIZES, type Design, type DesignLayer, type FontCatalog } from "../lib/design";
 import { weightLabel } from "../lib/fonts";
+import { ICONS } from "../lib/icons";
+import { optimizeImage, uploadAsset, imageSize, assetErrorMessage } from "../lib/files";
+import { newId } from "../lib/data";
 import type { ClientFile, Content } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { makeZip } from "../lib/zip";
@@ -26,8 +29,11 @@ export async function saveDesignToContent(p: ReturnType<typeof useApp>["p"], con
   const cur = (await ref.get()).data() as unknown as Content;
   const status = cur.status === "COPY" && next.length ? "DESIGN" : statusAfterEdit(cur.status);
   const prev = cur.versions ?? [];
+  // Guarda as últimas versões do design para poder voltar (limitado para caber no documento)
+  let history = [...(cur.designHistory ?? []), ...(cur.designs?.length ? [{ at: cur.designAt ?? now(), note: (prev[prev.length - 1]?.note ?? "versão anterior").slice(0, 60), designs: cur.designs }] : [])].slice(-6);
+  while (history.length && JSON.stringify(history).length > 120_000) history = history.slice(1);
   await ref.update(clean({
-    designs: next, designAt: now(), status, updatedAt: now(), ...extra,
+    designs: next, designAt: now(), status, updatedAt: now(), designHistory: history, ...extra,
     versions: [...prev, { n: (prev[prev.length - 1]?.n ?? 0) + 1, at: now(), by: p.userId, source, note: status !== cur.status && isApprovedState(cur.status) ? `${note} (voltou para Validação)` : note, snapshot: { title: cur.title, body: cur.body, copy: cur.copy ?? undefined } }].slice(-20),
   }));
   await audit(p.db, p.userId, "content.design", "Content", `${note}: "${cur.title}"`, { entityId: contentId, clientId: cur.clientId });
@@ -38,7 +44,29 @@ export async function saveDesignToContent(p: ReturnType<typeof useApp>["p"], con
 export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: Content; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>; onClose: () => void }) {
   const { p, skills } = useApp();
   const [k, setK] = useState<ClientKnowledge | null>(null);
-  const [designs, setDesigns] = useState<Design[]>(c.designs ?? []);
+  const [designs, setDesignsRaw] = useState<Design[]>(c.designs ?? []);
+  // Desfazer/refazer: cada edição guarda o estado anterior (edições seguidas em menos de 0,7s — digitar, arrastar — contam como uma)
+  const past = useRef<Design[][]>([]);
+  const future = useRef<Design[][]>([]);
+  const lastPush = useRef(0);
+  const [, setHistTick] = useState(0);
+  function setDesigns(next: Design[]) {
+    const t = Date.now();
+    if (t - lastPush.current > 700) { past.current = [...past.current.slice(-49), designs]; future.current = []; }
+    lastPush.current = t;
+    setDesignsRaw(next); setHistTick((n) => n + 1);
+  }
+  function undo() {
+    const prev = past.current.pop(); if (!prev) return;
+    future.current.push(designs); lastPush.current = 0;
+    setDesignsRaw(prev); setIdx((i) => Math.min(i, Math.max(0, prev.length - 1))); setHistTick((n) => n + 1);
+  }
+  function redo() {
+    const nxt = future.current.pop(); if (!nxt) return;
+    past.current.push(designs); lastPush.current = 0;
+    setDesignsRaw(nxt); setHistTick((n) => n + 1);
+  }
+  function resetHistory() { past.current = []; future.current = []; lastPush.current = 0; setHistTick((n) => n + 1); }
   const [saved, setSaved] = useState(JSON.stringify(c.designs ?? []));
   const [idx, setIdx] = useState(0);
   const [sel, setSel] = useState<string | null>(null);
@@ -48,6 +76,9 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const [fonts, setFonts] = useState<FontCatalog>([]);
   const [useDrive, setUseDrive] = useState(true);
   const [sequence, setSequence] = useState(false);
+  // Seletores: foto (para o slide, para trocar a camada ou para adicionar) e ícone
+  const [picker, setPicker] = useState<null | "slide" | "layer" | "add" | "icon">(null);
+  const [extraWeights, setExtraWeights] = useState<Record<string, number[]>>({});
   const review = c.designReview ?? null;
   const jobsNow = useJobs();
   const job = [...jobsNow].reverse().find((j) => j.target === c.id && j.kind === "design");
@@ -55,7 +86,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   // Quando o design gerado em segundo plano chega, a tela aberta mostra a versão nova (se não houver edição pendente)
   useEffect(() => {
     const incoming = JSON.stringify(c.designs ?? []);
-    if (incoming !== JSON.stringify(designs) && (JSON.stringify(designs) === saved || !designs.length)) { setDesigns(c.designs ?? []); setSaved(incoming); setIdx(0); setSel(null); }
+    if (incoming !== JSON.stringify(designs) && (JSON.stringify(designs) === saved || !designs.length)) { setDesignsRaw(c.designs ?? []); resetHistory(); setSaved(incoming); setIdx((i) => Math.min(i, Math.max(0, (c.designs?.length ?? 1) - 1))); setSel(null); }
   }, [c.designAt]);
   const [tones, setTones] = useState<Map<string, Tone>>(new Map());
   const [issues, setIssues] = useState<QualityIssue[]>([]);
@@ -91,19 +122,81 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     toast.ok("Correções aplicadas. Confira e salve.");
   }
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "z" || tag === "INPUT" || tag === "TEXTAREA") return;
+      e.preventDefault(); if (e.shiftKey) redo(); else undo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   function setD(next: Design) { setDesigns(designs.map((x, i) => (i === idx ? next : x))); }
   function setLayer(patch: Partial<DesignLayer>) { if (d && layer) setD({ ...d, layers: d.layers.map((l) => (l.id === layer.id ? { ...l, ...patch } : l)) }); }
   function addLayer(type: DesignLayer["type"]) {
     if (!d || !k) return;
     const b = k.client.brand ?? {};
     const id = "l" + Date.now().toString(36);
-    const base = { id, type, name: type === "text" ? "Texto" : type === "rect" ? "Forma" : type === "ellipse" ? "Círculo" : "Imagem", x: 80, y: 80, w: d.width - 160, h: 200 };
+    const base = { id, type, name: type === "text" ? "Texto" : type === "rect" ? "Forma" : type === "ellipse" ? "Círculo" : type === "icon" ? "Ícone" : "Imagem", x: 80, y: 80, w: d.width - 160, h: 200 };
     const l: DesignLayer = type === "text" ? { ...base, text: "Novo texto", fontFamily: fonts[0]?.family || b.primaryFont || "Inter", fontSize: 64, fontWeight: nearestWeight(fonts[0]?.weights, 700), fontStyle: "normal", color: "#111111", align: "left", lineHeight: 1.15 }
       : type === "rect" || type === "ellipse" ? { ...base, ...(type === "ellipse" ? { w: 300, h: 300 } : {}), fill: b.colors?.[0]?.hex ?? "#0D6E5B", radius: 0, opacity: 1 }
       : { ...base, h: d.width - 160, fileId: files[0]?.id, fit: "cover" };
     if (type === "image" && !l.fileId) return toast.err("Este cliente não tem imagens no banco.");
     setD({ ...d, layers: [...d.layers, l] });
     setSel(id);
+  }
+  function addIcon(name: string) {
+    if (!d || !k) return;
+    if (layer?.type === "icon" && picker === "icon" && sel) { setLayer({ icon: name }); setPicker(null); return; }
+    const id = "l" + Date.now().toString(36);
+    const color = k.client.brand?.colors?.find((x) => x.role === "primary")?.hex ?? "#111111";
+    setD({ ...d, layers: [...d.layers, { id, type: "icon", name: ICONS[name]?.label.split(" ")[0] ?? "Ícone", x: d.width / 2 - 80, y: d.height / 2 - 80, w: 160, h: 160, icon: name, color, strokeWidth: 2, opacity: 1 }] });
+    setSel(id); setPicker(null);
+  }
+  function placePhoto(f: ClientFile) {
+    if (!d) return;
+    if (picker === "layer" && layer?.type === "image") { setLayer({ fileId: f.id }); setPicker(null); return; }
+    const id = "l" + Date.now().toString(36);
+    const img: DesignLayer = picker === "add"
+      ? { id, type: "image", name: "Foto", x: 80, y: 80, w: d.width - 160, h: Math.round((d.width - 160) * 0.75), fileId: f.id, fit: "cover", radius: 24, opacity: 1 }
+      : { id, type: "image", name: "Foto (fundo)", x: 0, y: 0, w: d.width, h: d.height, fileId: f.id, fit: "cover", opacity: 1 };
+    setD({ ...d, layers: picker === "add" ? [...d.layers, img] : [img, ...d.layers] });
+    setSel(id); setPicker(null);
+  }
+  /** O Claude refaz o slide atual em torno da foto escolhida (tarefa em segundo plano). */
+  async function adaptWithPhoto(f: ClientFile) {
+    if (!d || !k || !p.sample) return;
+    const pieceIdx = idx, piece = d, kn = k, text = instruction.trim();
+    setPicker(null); setInstruction("");
+    if (dirty) { try { await persist(designs, "Design editado", "HUMAN"); } catch (e) { return toast.err(dbErrorMessage(e)); } }
+    void runJob({ label: `Foto no slide ${pieceIdx + 1}: ${c.title}`, kind: "design", target: c.id, href: `producao-${c.id}` }, async (step) => {
+      try {
+        step("Claude ajustando o slide à foto escolhida…");
+        const kWith = kn.files.some((x) => x.id === f.id) ? kn : { ...kn, files: [f, ...kn.files] };
+        const fixed = await adaptPieceWithPhoto(p.sample!, skills.data, kWith, c, piece, f, fonts, text);
+        const tonesNow = await tonesFor(designFiles(kWith.files));
+        const checked = checkDesign(fixed, { files: designFiles(kWith.files), tones: tonesNow, brand: kn.client.brand ?? {}, fonts, fix: true }).design;
+        step("Salvando…");
+        const cur = ((await p.db!.doc(`contents/${c.id}`).get()).data() as unknown as Content).designs ?? [];
+        const next = cur.map((x, i) => (i === pieceIdx ? checked : x));
+        await saveDesignToContent(p, c.id, next, `Slide ${pieceIdx + 1} ajustado à foto escolhida`, "AI");
+        return `Slide ${pieceIdx + 1} ajustado com a foto “${f.title}”.`;
+      } catch (e) { throw new Error((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e)); }
+    });
+  }
+  async function chooseFont(family: string) {
+    if (!layer) return;
+    const brandF = fonts.find((x) => x.family === family);
+    if (!brandF) {
+      await loadGoogleFont(family);
+      await document.fonts.load(`700 40px "${family}"`).catch(() => null);
+      const ws = loadedWeights(family);
+      setExtraWeights((x) => ({ ...x, [family]: ws.length ? ws : [400, 700] }));
+      setFontsReady((n) => n + 1);
+      setLayer({ fontFamily: family, fontWeight: nearestWeight(ws.length ? ws : [400, 700], layer.fontWeight ?? 400), fontStyle: "normal" });
+      return;
+    }
+    setLayer({ fontFamily: family, fontWeight: nearestWeight(brandF.weights, layer.fontWeight ?? 400), fontStyle: !brandF.italic ? "normal" : layer.fontStyle });
   }
   /** Troca famílias fora da identidade pela fonte da marca, mantendo a hierarquia (pesos próximos). */
   function applyBrandFonts() {
@@ -188,7 +281,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const close = onClose;
 
   const fontEntry = fonts.find((f) => f.family === layer?.fontFamily);
-  const weights = fontEntry?.weights ?? [300, 400, 500, 600, 700, 800, 900];
+  const weights: number[] = fontEntry?.weights ?? (layer?.fontFamily ? extraWeights[layer.fontFamily] : undefined) ?? [300, 400, 500, 600, 700, 800, 900];
   const colors = k?.client.brand?.colors ?? [];
   const num = (label: string, key: keyof DesignLayer, min = -5000, max = 5000) => (
     <Field label={label} id={"ly-" + key}><input id={"ly-" + key} type="number" className="input" min={min} max={max} disabled={ro} value={Number(layer?.[key] ?? 0)} onChange={(e) => setLayer({ [key]: Number(e.target.value) } as Partial<DesignLayer>)} /></Field>
@@ -222,6 +315,11 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
               <Button variant={designs.length ? "secondary" : "primary"} busy={generating} disabled={Boolean(busy) || generating} onClick={generate}>{designs.length ? "Refazer com Claude" : "Gerar design com Claude"}</Button>
             </div>
           )}
+          {k && (() => {
+            const seen = k.references.filter((r) => r.fileUrl && (r.fileMime ?? "").startsWith("image/")).length;
+            const links = k.references.filter((r) => !r.fileUrl && r.url && (r.type === "DESIGN" || r.type === "IMAGE")).length;
+            return seen || links ? <p className="tiny muted">Referências visuais: {seen ? `${Math.min(seen, 3)} imagem(ns) vistas pelo Claude` : "nenhuma imagem anexada"}{links ? ` · ${links} só link (o Claude não abre sites — anexe um print em Clientes › Referências)` : ""}</p> : null;
+          })()}
           {fonts.length ? (
             <p className="tiny muted">Tipografia da marca: {fonts.map((f) => `${f.family} (${f.weights.join("/")}${f.italic ? ", itálico" : ""})`).join(" · ")}
               {!ro && designs.some((d) => d.layers.some((l) => l.type === "text" && !fonts.some((f) => f.family === l.fontFamily))) && <> · <button className="link" onClick={applyBrandFonts}>aplicar as fontes da marca nos textos</button></>}
@@ -231,6 +329,9 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
           {job?.status === "error" && <Notice tone="bad">A última geração falhou: {job.message}</Notice>}
           {review && review.summary && <Notice>Revisão do diretor de arte{review.score ? ` (nota da 1ª versão: ${review.score}/10)` : ""}: {review.summary}</Notice>}
           {!c.copy && <Notice>Este post ainda não tem texto. Gere ou escreva o conteúdo antes do design.</Notice>}
+          {picker && k && (picker === "icon"
+            ? <IconPicker onPick={addIcon} onClose={() => setPicker(null)} />
+            : <PhotoPicker client={k.client} files={k.files} mode={picker} onPlace={placePhoto} onAdapt={picker === "slide" ? adaptWithPhoto : undefined} onClose={() => setPicker(null)} onUploaded={(f) => setK({ ...k, files: [f, ...k.files] })} />)}
           {designs.length === 0 ? (
             <div className="stack-sm">
               <p className="small muted">Nenhuma peça ainda.{!p.sample ? " O Claude não está disponível nesta visualização." : ""}</p>
@@ -247,7 +348,17 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                 )}
                 <canvas ref={canvas} className="design-canvas" aria-label={`Prévia: ${d?.name}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)} />
                 <div className="row wrap">
+                  {!ro && <Button variant="ghost" disabled={!past.current.length} onClick={undo} title="Desfazer (Ctrl+Z)">↶ Desfazer</Button>}
+                  {!ro && <Button variant="ghost" disabled={!future.current.length} onClick={redo} title="Refazer (Ctrl+Shift+Z)">↷ Refazer</Button>}
+                  {!ro && dirty && <ConfirmButton variant="ghost" label="Descartar alterações" question="Voltar ao design salvo?" confirmLabel="Descartar" onConfirm={() => { setDesigns(c.designs ?? []); }} />}
                   {!ro && <Button variant="primary" busy={busy === "save"} disabled={!dirty || Boolean(busy)} onClick={save}>{dirty ? "Salvar design" : "Design salvo"}</Button>}
+                  {!ro && (c.designHistory?.length ?? 0) > 0 && (
+                    <select className="input input-narrow" aria-label="Versões anteriores do design" value="" onChange={(e) => { const h = c.designHistory![Number(e.target.value)]; if (h) { setDesigns(h.designs); setIdx(0); setSel(null); toast.ok("Versão anterior carregada. Salve para manter ou use Desfazer."); } }}>
+                      <option value="">Versões anteriores…</option>
+                      {[...(c.designHistory ?? [])].map((h, i) => ({ h, i })).reverse().map(({ h, i }) => <option key={i} value={i}>{new Date(h.at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {h.note}</option>)}
+                    </select>
+                  )}
+                  {!ro && p.sample && <Button disabled={generating} onClick={() => setPicker("slide")}>Escolher foto para este slide</Button>}
                   <Button busy={busy === "png"} disabled={Boolean(busy)} onClick={() => download(false)}>Baixar PNG</Button>
                   {designs.length > 1 && <Button busy={busy === "zip"} disabled={Boolean(busy)} onClick={() => download(true)}>Baixar todas (ZIP)</Button>}
                 </div>
@@ -261,7 +372,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                   )}
                   {!ro && designs.length > 1 && issues.length > 0 && <button className="link small" onClick={() => autoFix(true)}>Corrigir todas as peças</button>}
                 </Card>
-                <Card title="Camadas" actions={!ro && <span className="row"><Button small onClick={() => addLayer("text")}>+ Texto</Button><Button small onClick={() => addLayer("rect")}>+ Forma</Button><Button small onClick={() => addLayer("ellipse")}>+ Círculo</Button><Button small onClick={() => addLayer("image")}>+ Imagem</Button></span>}>
+                <Card title="Camadas" actions={!ro && <span className="row"><Button small onClick={() => addLayer("text")}>+ Texto</Button><Button small onClick={() => addLayer("rect")}>+ Forma</Button><Button small onClick={() => addLayer("ellipse")}>+ Círculo</Button><Button small onClick={() => setPicker("add")}>+ Foto</Button><Button small onClick={() => setPicker("icon")}>+ Ícone</Button></span>}>
                   <ul className="plain-list small layer-list">
                     {[...(d?.layers ?? [])].reverse().map((l) => (
                       <li key={l.id}><button className={cx("link", l.id === sel && "strong")} onClick={() => setSel(l.id)}>{l.type === "text" ? "T" : l.type === "rect" ? "▭" : l.type === "ellipse" ? "◯" : "▣"} {l.name}{l.type === "text" && l.text ? ` — ${l.text.slice(0, 24)}` : ""}</button></li>
@@ -277,9 +388,10 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                       {layer.type === "text" && (
                         <>
                           <Field label="Texto" id="ly-text"><textarea id="ly-text" className="input" rows={3} disabled={ro} value={layer.text ?? ""} onChange={(e) => setLayer({ text: e.target.value })} /></Field>
-                          <Field label="Fonte" id="ly-font"><select id="ly-font" className="input" disabled={ro} value={layer.fontFamily} onChange={(e) => { const f = fonts.find((x) => x.family === e.target.value); setLayer({ fontFamily: e.target.value, fontWeight: nearestWeight(f?.weights, layer.fontWeight ?? 400), fontStyle: f && !f.italic ? "normal" : layer.fontStyle }); }}>
-                            {fonts.map((f) => <option key={f.family} value={f.family}>{f.family}{f.role === "primary" ? " (principal)" : f.role === "secondary" ? " (secundária)" : ""}</option>)}
-                            {!fonts.some((f) => f.family === layer.fontFamily) && <option value={layer.fontFamily}>{layer.fontFamily} (fora da identidade)</option>}
+                          <Field label="Fonte" id="ly-font" hint={fonts.some((f) => f.family === layer.fontFamily) ? undefined : "Fora da identidade visual"}><select id="ly-font" className="input" disabled={ro} value={layer.fontFamily} onChange={(e) => void chooseFont(e.target.value)}>
+                            <optgroup label="Identidade visual">{fonts.map((f) => <option key={f.family} value={f.family}>{f.family}{f.role === "primary" ? " (principal)" : f.role === "secondary" ? " (secundária)" : ""}</option>)}</optgroup>
+                            <optgroup label="Outras fontes (Google Fonts)">{EXTRA_FONTS.filter((x) => !fonts.some((f) => f.family === x)).map((x) => <option key={x} value={x}>{x}</option>)}</optgroup>
+                            {!fonts.some((f) => f.family === layer.fontFamily) && !EXTRA_FONTS.includes(layer.fontFamily ?? "") && <option value={layer.fontFamily}>{layer.fontFamily}</option>}
                           </select></Field>
                           <div className="grid-2">
                             {num("Tamanho", "fontSize", 12, 300)}
@@ -295,6 +407,13 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                           </div>
                           <Field label="Alinhamento" id="ly-align"><select id="ly-align" className="input" disabled={ro} value={layer.align} onChange={(e) => setLayer({ align: e.target.value as DesignLayer["align"] })}><option value="left">Esquerda</option><option value="center">Centro</option><option value="right">Direita</option></select></Field>
                           {colorInput("Cor do texto", "color")}
+                        </>
+                      )}
+                      {layer.type === "icon" && (
+                        <>
+                          <div className="row"><span className="small grow">Ícone: <strong>{layer.icon}</strong></span>{!ro && <Button small onClick={() => setPicker("icon")}>Trocar ícone…</Button>}</div>
+                          {colorInput("Cor do ícone", "color")}
+                          <Field label="Espessura do traço" id="ly-sw"><input id="ly-sw" type="range" min={0.5} max={4} step={0.25} disabled={ro} value={layer.strokeWidth ?? 2} onChange={(e) => setLayer({ strokeWidth: Number(e.target.value) })} /></Field>
                         </>
                       )}
                       {(layer.type === "rect" || layer.type === "ellipse") && (
@@ -324,7 +443,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                       )}
                       {layer.type === "image" && (
                         <>
-                          <Field label="Imagem" id="ly-file"><select id="ly-file" className="input" disabled={ro} value={layer.fileId} onChange={(e) => setLayer({ fileId: e.target.value })}>{files.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}</select></Field>
+                          <Field label="Imagem" id="ly-file"><div className="row"><span className="small truncate grow">{files.find((f) => f.id === layer.fileId)?.title ?? "—"}</span>{!ro && <Button small onClick={() => setPicker("layer")}>Trocar foto…</Button>}</div></Field>
                           <Field label="Encaixe" id="ly-fit"><select id="ly-fit" className="input" disabled={ro} value={layer.fit} onChange={(e) => setLayer({ fit: e.target.value as "cover" | "contain" })}><option value="cover">Preencher (corta)</option><option value="contain">Caber inteira</option></select></Field>
                         </>
                       )}
@@ -378,4 +497,92 @@ function StripItem({ d, files, i, on, onPick, redraw }: { d: Design; files: Clie
       <span className="tiny">{String(i + 1).padStart(2, "0")} · {d.name}</span>
     </button>
   );
+}
+
+/** Escolha de foto do banco (ou envio do computador) para o slide/camada. */
+function PhotoPicker({ client, files, mode, onPlace, onAdapt, onClose, onUploaded }: {
+  client: ClientKnowledge["client"]; files: ClientFile[]; mode: "slide" | "layer" | "add";
+  onPlace: (f: ClientFile) => void; onAdapt?: (f: ClientFile) => void; onClose: () => void; onUploaded: (f: ClientFile) => void;
+}) {
+  const { p } = useApp();
+  const [q, setQ] = useState("");
+  const [folder, setFolder] = useState("");
+  const [chosen, setChosen] = useState<ClientFile | null>(null);
+  const [busy, setBusy] = useState(false);
+  const photos = files.filter((f) => ["IMAGE", "LOGO", "GRAPHIC_ELEMENT", "TEXTURE", "ICON", "FRAME"].includes(f.kind) && f.mimeType?.startsWith("image/"));
+  const folders = Array.from(new Set(photos.map((f) => f.folder).filter(Boolean) as string[]));
+  const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
+  const shown = photos.filter((f) => (!folder || f.folder === folder) && words.every((w) => [f.title, f.aiDescription ?? "", ...(f.tags ?? []), ...(f.aiTags ?? [])].join(" ").toLowerCase().includes(w)));
+  async function upload(list: FileList | null) {
+    if (!list?.length || !p.assets) return;
+    setBusy(true);
+    try {
+      for (const original of Array.from(list)) {
+        const opt = await optimizeImage(original, 2160);
+        const up = await uploadAsset(p.assets, opt.file);
+        const dims = await imageSize(opt.file);
+        const id = newId();
+        const doc = clean({ kind: "IMAGE", title: original.name.replace(/\.[^.]+$/, ""), assetId: up.id, url: up.url, mimeType: opt.file.type, size: opt.file.size, width: dims?.width, height: dims?.height, tags: [], aiTags: [], aiStatus: "PENDING", favorite: false, createdAt: now(), createdBy: p.userId });
+        await p.db!.doc(`clients/${client.id}/files/${id}`).set(doc);
+        const f = { id, ...doc } as unknown as ClientFile;
+        onUploaded(f); setChosen(f);
+      }
+    } catch (e) { toast.err(assetErrorMessage(e, "a foto") ?? dbErrorMessage(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Card title={mode === "slide" ? "Escolher foto para este slide" : mode === "layer" ? "Trocar a foto da camada" : "Adicionar foto"} actions={<Button small variant="ghost" onClick={onClose}>Fechar</Button>}>
+      <div className="stack-sm">
+        <div className="row wrap">
+          <input className="input grow" aria-label="Buscar foto" placeholder="Buscar por nome, descrição ou tag" value={q} onChange={(e) => setQ(e.target.value)} />
+          {folders.length > 0 && <select className="input input-narrow" aria-label="Pasta" value={folder} onChange={(e) => setFolder(e.target.value)}><option value="">Todas as pastas</option>{folders.map((f) => <option key={f}>{f}</option>)}</select>}
+          {p.assets && <label className={"btn btn-sm" + (busy ? " is-busy" : "")}>{busy ? "Enviando…" : "Enviar do computador"}<input type="file" accept="image/*" multiple hidden onChange={(e) => { void upload(e.target.files); e.target.value = ""; }} /></label>}
+        </div>
+        {shown.length === 0 ? <p className="small muted">Nenhuma foto. Envie do computador ou importe do Drive no Banco de imagens.</p> : (
+          <div className="pick-grid">
+            {shown.slice(0, 120).map((f) => (
+              <button key={f.id} className={cx("pick-item", chosen?.id === f.id && "pick-on")} onClick={() => setChosen(f)} title={f.aiDescription || f.title} aria-label={`Foto ${f.title}`}>
+                <img src={f.url} alt={f.aiDescription || f.title} loading="lazy" />
+              </button>
+            ))}
+          </div>
+        )}
+        {chosen && (
+          <div className="row wrap pick-actions">
+            <span className="small grow">Selecionada: <strong>{chosen.title}</strong>{chosen.aiDescription ? <span className="muted"> — {chosen.aiDescription.slice(0, 90)}</span> : null}</span>
+            {onAdapt && <Button variant="primary" onClick={() => onAdapt(chosen)}>Claude ajusta o slide com esta foto</Button>}
+            <Button onClick={() => onPlace(chosen)}>{mode === "slide" ? "Só colocar como fundo" : mode === "layer" ? "Usar nesta camada" : "Adicionar"}</Button>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Biblioteca de ícones (Lucide) com busca em português. */
+function IconPicker({ onPick, onClose }: { onPick: (name: string) => void; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const names = Object.keys(ICONS).filter((n) => !q || `${n} ${ICONS[n].label}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <Card title="Ícones" actions={<Button small variant="ghost" onClick={onClose}>Fechar</Button>}>
+      <div className="stack-sm">
+        <input className="input" aria-label="Buscar ícone" placeholder="Buscar: agenda, dinheiro, equipe, check…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="icon-grid">
+          {names.map((n) => <IconButton key={n} name={n} onPick={onPick} />)}
+        </div>
+        <p className="tiny muted">Ícones Lucide (licença ISC). Ícones próprios do cliente: envie em Identidade visual › Ícones e use como foto.</p>
+      </div>
+    </Card>
+  );
+}
+function IconButton({ name, onPick }: { name: string; onPick: (n: string) => void }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => { void iconImage(name, "#333333", 2).then((img) => setSrc(img.src)); }, [name]);
+  return <button className="icon-item" title={ICONS[name].label} aria-label={`Ícone ${ICONS[name].label}`} onClick={() => onPick(name)}>{src && <img src={src} alt="" />}</button>;
+}
+
+/** Miniatura de uma peça (capa do post), desenhada com as fontes e fotos do cliente. */
+export function DesignThumb({ design, files, redraw, className }: { design: Design; files: ClientFile[]; redraw?: number; className?: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => { if (ref.current) void drawDesign(ref.current, design, files, null); }, [design, files.length, redraw]);
+  return <canvas ref={ref} className={className ?? "thumb-canvas"} aria-hidden="true" />;
 }

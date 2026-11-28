@@ -57,6 +57,9 @@ importers:
       esbuild:
         specifier: 0.25.12
         version: 0.25.12
+      lucide-static:
+        specifier: 1.83.0
+        version: 1.83.0
       pdfjs-dist:
         specifier: 3.11.174
         version: 3.11.174
@@ -1821,6 +1824,9 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
+
+  lucide-static@1.83.0:
+    resolution: {integrity: sha512-GOJktV2eBckh8MAHAOajiW+DErsADmQrGHNoyT57Un6F/Xrq2MP3IwIhgIUHaekyCtKNawJjSCXMI5ND3yRxbQ==}
 
   luxon@3.7.2:
     resolution: {integrity: sha512-vtEhXh/gNjI9Yg1u4jX/0YVPMvxzHuGgCm6tC5kZyb08yjGWGnqAjGJvcXbqQR2P3MyMEFnRbpcdFS6PBcLqew==}
@@ -4097,6 +4103,8 @@ snapshots:
       react: 19.1.10
     optionalDependencies:
       '@types/react': 19.3.3
+
+  lucide-static@1.83.0: {}
 
   luxon@3.7.2: {}
 

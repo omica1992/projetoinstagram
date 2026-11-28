@@ -3,10 +3,14 @@ import {
   OBJECTIVE_LABELS, OBJECTIVES, checkDays, checkPlanConfig, definedCounts, WEEKDAY_LABELS, type PlanConfig,
 } from "@mibia/core/planning-base";
 import { useApp } from "../app";
-import { FIELD_LABELS, freeDateNear, generatePlanWithClaude, normalizeItems, planChat, regenerateFields, type ChatOperation, type EditableField, type PlanItem, type PlanProgress } from "../lib/ai";
+import { createEventItem, designFiles, FIELD_LABELS, freeDateNear, generatePlanWithClaude, normalizeItems, planChat, regenerateFields, type ChatOperation, type EditableField, type PlanItem, type PlanProgress } from "../lib/ai";
 import { audit, clean, newId, now } from "../lib/data";
 import { useKnowledge } from "../lib/knowledge";
-import type { Content, Plan } from "../lib/model";
+import { DesignThumb } from "./design";
+import { loadBrandFonts } from "../lib/design";
+import { runJob } from "../lib/jobs";
+import { useJobs } from "../ui/jobs";
+import type { ClientFile, Content, Plan, PlanEvent } from "../lib/model";
 import { dbErrorMessage, sampleErrorMessage } from "../lib/platform";
 import { Badge, Button, Card, ConfirmButton, cx, Empty, Field, fmtDate, fmtDateTime, Loading, Modal, Notice, toast } from "../ui/kit";
 
@@ -194,6 +198,14 @@ export function PlanDetail({ id }: { id: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [progress, setProgress] = useState<PlanProgress | null>(null);
   const [editingConfig, setEditingConfig] = useState(false);
+  const jobsNow = useJobs();
+  // Fontes da marca carregadas para as capas (calendário e prévia do feed) saírem fiéis
+  const [fontsTick, setFontsTick] = useState(0);
+  const kClient = k.knowledge?.client;
+  useEffect(() => {
+    if (!kClient) return;
+    void loadBrandFonts(kClient.brand ?? {}, k.files.filter((f) => f.kind === "FONT")).then(() => setFontsTick((n) => n + 1));
+  }, [kClient?.id, k.files.length]);
   const abort = useRef<AbortController | null>(null);
 
   if (plans.loading) return <Loading stale={plans.stale} />;
@@ -203,6 +215,24 @@ export function PlanDetail({ id }: { id: string }) {
   const editable = p.canWrite && plan.status !== "APPROVED";
   const st = PLAN_STATUS[plan.status];
   const generating = Boolean(progress);
+
+  /** Data comemorativa → nova pauta criada pelo Claude (no dia da data; se ocupado, no dia livre mais próximo). */
+  function addEvent(e: PlanEvent) {
+    const kn = k.knowledge!, pl = plan!;
+    const taken = items.map((c) => c.date ?? "").filter(Boolean);
+    const date = freeDateNear(e.date, taken, { ...pl.config, flexibleDates: true }, pl.year, pl.month);
+    if (!date) return toast.err("Não há dia livre no mês para mais uma publicação (máximo 1 por dia).");
+    void runJob({ label: `Pauta: ${e.title}`, kind: "plan-event", target: `${pl.id}:${e.date}:${e.title}`, href: `plano-${pl.id}` }, async (step) => {
+      step("Claude criando a pauta da data…");
+      try {
+        const item = await createEventItem(p.sample!, skills.data, kn, pl.config, pl.year, pl.month, e, date);
+        const status = pl.status === "APPROVED" ? "COPY" : "IDEA";
+        await p.db!.doc(`contents/${newId()}`).set(clean(itemToContent(item, { clientId: pl.clientId, planId: pl.id, status, position: 999, priority: "MEDIUM", createdAt: now(), comments: [], approvals: [] }, p.userId, "AI", `Data: ${e.title}`)));
+        await audit(p.db, p.userId, "plan.event.add", "Plan", `Pauta criada para "${e.title}" em ${date}`, { entityId: pl.id, clientId: pl.clientId });
+        return `“${item.title}” em ${date.slice(8)}/${date.slice(5, 7)}${date !== e.date ? " (dia da data já ocupado)" : ""}${status === "COPY" ? " — já está na Produção" : ""}.`;
+      } catch (err) { throw new Error(sampleErrorMessage(err)); }
+    });
+  }
 
   async function generate() {
     if (!p.sample) return toast.err("O Claude não está disponível nesta visualização.");
@@ -288,7 +318,9 @@ export function PlanDetail({ id }: { id: string }) {
           </div>
           {items.length === 0 && !generating ? (
             <Empty title="Sem pautas ainda">{editable ? "Clique em “Gerar com Claude”. Ele lê a base do cliente, o histórico e as Skills e monta o calendário." : "Aguardando geração."}</Empty>
-          ) : view === "mes" ? <MonthGrid plan={plan} items={items} onPick={setSelected} /> : (
+          ) : view === "mes" ? (
+            <MonthGrid plan={plan} items={items} onPick={setSelected} files={designFiles(k.files)} redraw={fontsTick} />
+          ) : (
 <PlanList plan={plan} items={items} onPick={setSelected} />
           )}
           {editable && (
@@ -300,9 +332,26 @@ export function PlanDetail({ id }: { id: string }) {
           )}
         </div>
         <div className="side stack">
+          {items.length > 0 && (
+            <Card title="Prévia do feed" sub="Como fica o grid do Instagram">
+              <FeedPreview plan={plan} items={items} files={designFiles(k.files)} redraw={fontsTick} onPick={setSelected} canEdit={p.canWrite} />
+            </Card>
+          )}
           {editable && plan.status === "IN_REVIEW" && p.sample && k.knowledge && <PlanChat plan={plan} items={ideas} knowledge={k.knowledge} />}
           {(plan.events?.length ?? 0) > 0 && (
-            <Card title="Datas do mês"><ul className="plain-list small">{plan.events!.map((e, i) => <li key={i}><span className="mono muted">{e.date.slice(8)}/{e.date.slice(5, 7)}</span> {e.title}</li>)}</ul></Card>
+            <Card title="Datas do mês" sub={p.canWrite && p.sample ? "Adicione uma data e o Claude cria a pauta" : undefined}>
+              <ul className="plain-list small event-list">{plan.events!.map((e, i) => {
+                const covered = items.some((c) => c.date === e.date);
+                const busyEv = jobsNow.some((j) => j.status === "running" && j.target === `${plan.id}:${e.date}:${e.title}`);
+                return (
+                  <li key={i} className="row between">
+                    <span><span className="mono muted">{e.date.slice(8)}/{e.date.slice(5, 7)}</span> {e.title}</span>
+                    {covered ? <span className="tiny text-good">✓ no planejamento</span>
+                      : p.canWrite && p.sample && k.knowledge && <Button small busy={busyEv} disabled={busyEv} onClick={() => addEvent(e)}>+ Adicionar</Button>}
+                  </li>
+                );
+              })}</ul>
+            </Card>
           )}
         </div>
       </div>
@@ -365,7 +414,7 @@ function PlanList({ plan, items, onPick }: { plan: Plan; items: Content[]; onPic
   );
 }
 
-function MonthGrid({ plan, items, onPick }: { plan: Plan; items: Content[]; onPick: (id: string) => void }) {
+function MonthGrid({ plan, items, onPick, files, redraw }: { plan: Plan; items: Content[]; onPick: (id: string) => void; files: ClientFile[]; redraw: number }) {
   const first = new Date(plan.year, plan.month - 1, 1).getDay();
   const total = daysInMonth(plan.year, plan.month);
   const cells: (number | null)[] = [...Array(first).fill(null), ...Array.from({ length: total }, (_, i) => i + 1)];
@@ -380,12 +429,67 @@ function MonthGrid({ plan, items, onPick }: { plan: Plan; items: Content[]; onPi
             {d && <span className="cal-day">{d}</span>}
             {d && plan.events?.filter((e) => e.date === iso(d)).map((e, n) => <span key={n} className="cal-event" title={e.title}>★ {e.title}</span>)}
             {d && items.filter((c) => c.date === iso(d)).map((c) => (
-              <button key={c.id} className={"cal-item " + FORMAT_CLASS[c.format]} title={c.title} onClick={() => onPick(c.id)}>{FORMAT_LABELS[c.format]} · {c.title}</button>
+              <button key={c.id} className={"cal-item " + FORMAT_CLASS[c.format] + (c.designs?.length ? " cal-item-art" : "")} title={c.title} onClick={() => onPick(c.id)}>
+                {c.designs?.length ? <DesignThumb design={c.designs[0]} files={files} redraw={redraw} className="cal-thumb" /> : null}
+                <span className="cal-item-text">{FORMAT_LABELS[c.format]} · {c.title}</span>
+              </button>
             ))}
           </div>
         ))}
       </div>
     </div>
+  );
+}
+
+const IN_FEED = new Set(["FEED", "PHOTO", "CAROUSEL", "REELS"]);
+
+/**
+ * Prévia do grid do Instagram: como os posts do mês ficam no perfil (mais recente no topo, à esquerda).
+ * Arraste um post sobre outro para trocar as datas e reorganizar o grid.
+ */
+function FeedPreview({ plan, items, files, redraw, onPick, canEdit }: { plan: Plan; items: Content[]; files: ClientFile[]; redraw: number; onPick: (id: string) => void; canEdit: boolean }) {
+  const { p, clients } = useApp();
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const client = clients.data.find((c) => c.id === plan.clientId);
+  const posts = items.filter((c) => IN_FEED.has(c.format) && c.date).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  const stories = items.filter((c) => c.format === "STORIES").length;
+  async function swap(aId: string, bId: string) {
+    const a = posts.find((x) => x.id === aId), b = posts.find((x) => x.id === bId);
+    if (!a || !b || a.id === b.id) return;
+    try {
+      await p.db!.doc(`contents/${a.id}`).update({ date: b.date, updatedAt: now() });
+      await p.db!.doc(`contents/${b.id}`).update({ date: a.date, updatedAt: now() });
+      await audit(p.db, p.userId, "plan.reorder", "Plan", `Datas trocadas no grid: "${a.title}" ↔ "${b.title}"`, { entityId: plan.id, clientId: plan.clientId });
+      toast.ok(`Trocado: “${a.title}” agora em ${fmtDate(b.date)} e “${b.title}” em ${fmtDate(a.date)}.`);
+    } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  return (
+    <aside className="feed-preview" aria-label="Prévia do feed do Instagram">
+      <div className="phone">
+        <div className="ig-head">
+          <span className="ig-avatar" aria-hidden>{client?.name.slice(0, 1)}</span>
+          <div><strong className="small">{client?.name.toLowerCase().replace(/\s+/g, "")}</strong><p className="tiny muted">{posts.length} posts neste mês{stories ? ` · ${stories} stories (fora do grid)` : ""}</p></div>
+        </div>
+        <div className="ig-grid">
+          {posts.map((c) => (
+            <button key={c.id} className={cx("ig-tile", over === c.id && "ig-over", dragId === c.id && "ig-drag")} draggable={canEdit}
+              onDragStart={() => setDragId(c.id)} onDragEnd={() => { setDragId(null); setOver(null); }}
+              onDragOver={(e) => { if (canEdit && dragId) { e.preventDefault(); setOver(c.id); } }} onDragLeave={() => setOver(null)}
+              onDrop={(e) => { e.preventDefault(); const from = dragId; setDragId(null); setOver(null); if (from) void swap(from, c.id); }}
+              onClick={() => onPick(c.id)} title={`${fmtDate(c.date)} · ${c.title}`} aria-label={`${fmtDate(c.date)}: ${c.title}`}>
+              {c.designs?.length ? <DesignThumb design={c.designs[0]} files={files} redraw={redraw} className="ig-canvas" /> : (
+                <span className={"ig-empty " + FORMAT_CLASS[c.format]}><span className="tiny">{FORMAT_LABELS[c.format]}</span><span className="ig-title">{c.title}</span></span>
+              )}
+              <span className="ig-date">{c.date?.slice(8)}/{c.date?.slice(5, 7)}</span>
+              {c.format === "CAROUSEL" && <span className="ig-badge" title="Carrossel">❐</span>}
+              {c.format === "REELS" && <span className="ig-badge" title="Reels">▶</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="tiny muted">{canEdit ? "Arraste um post sobre outro para trocar as datas. " : ""}Posts sem design aparecem como cartões. O mais recente fica no topo, à esquerda.</p>
+    </aside>
   );
 }
 
