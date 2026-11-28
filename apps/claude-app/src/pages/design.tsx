@@ -279,6 +279,12 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     } finally { setBusy(null); }
   }
   const close = onClose;
+  // Textos aprovados desta peça (para trocar um texto do design pelo texto exato da copy)
+  const copyTexts = (() => {
+    const cp = c.copy; if (!cp) return [] as string[];
+    const s = cp.slides?.[idx];
+    return [...new Set([s?.title, s?.text, cp.stories?.[idx]?.text, cp.headline, cp.artText, cp.cta].map((x) => (x ?? "").trim()).filter(Boolean))];
+  })();
 
   const fontEntry = fonts.find((f) => f.family === layer?.fontFamily);
   const weights: number[] = fontEntry?.weights ?? (layer?.fontFamily ? extraWeights[layer.fontFamily] : undefined) ?? [300, 400, 500, 600, 700, 800, 900];
@@ -353,7 +359,25 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                     <DesignStrip designs={designs} files={files} selected={idx} onPick={(i) => { setIdx(i); setSel(null); }} redraw={fontsReady} />
                   </>
                 )}
-                <canvas ref={canvas} className="design-canvas" aria-label={`Prévia: ${d?.name}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)} />
+                <canvas ref={canvas} className="design-canvas" aria-label={`Prévia: ${d?.name}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}
+                  onDoubleClick={() => { if (ro || !layer) return; if (layer.type === "image") setPicker("layer"); else if (layer.type === "icon") setPicker("icon"); else if (layer.type === "text") document.getElementById("ly-text")?.focus(); }} />
+                {!ro && layer && (
+                  // Troca rápida do elemento selecionado (sem refazer a peça inteira)
+                  <div className="layer-quick" role="toolbar" aria-label="Elemento selecionado">
+                    <span className="small"><strong>{layer.type === "text" ? "Texto" : layer.type === "image" ? "Foto" : layer.type === "icon" ? "Ícone" : "Forma"}</strong> selecionado{layer.type === "text" && layer.text ? `: “${layer.text.slice(0, 40)}${layer.text.length > 40 ? "…" : ""}”` : ""}</span>
+                    {layer.type === "image" && <Button small variant="primary" onClick={() => setPicker("layer")}>Trocar foto</Button>}
+                    {layer.type === "icon" && <Button small variant="primary" onClick={() => setPicker("icon")}>Trocar ícone</Button>}
+                    {layer.type === "text" && <Button small variant="primary" onClick={() => document.getElementById("ly-text")?.focus()}>Editar texto</Button>}
+                    {layer.type === "text" && copyTexts.length > 0 && (
+                      <select className="input input-sm" aria-label="Usar texto da copy" value="" onChange={(e) => e.target.value && setLayer({ text: e.target.value })}>
+                        <option value="">Usar texto da copy…</option>
+                        {copyTexts.map((t, i) => <option key={i} value={t}>{t.slice(0, 70)}</option>)}
+                      </select>
+                    )}
+                    <Button small variant="ghost" onClick={() => { setD({ ...d!, layers: d!.layers.filter((l) => l.id !== layer.id) }); setSel(null); }}>Remover</Button>
+                    <span className="tiny muted">Dica: dois cliques no elemento também trocam.</span>
+                  </div>
+                )}
                 <div className="row wrap">
                   {!ro && <Button variant="ghost" disabled={!past.current.length} onClick={undo} title="Desfazer (Ctrl+Z)">↶ Desfazer</Button>}
                   {!ro && <Button variant="ghost" disabled={!future.current.length} onClick={redo} title="Refazer (Ctrl+Shift+Z)">↷ Refazer</Button>}

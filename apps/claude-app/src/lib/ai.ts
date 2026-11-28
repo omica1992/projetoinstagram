@@ -1,3 +1,4 @@
+import { artTextSpec, artTextsFor, copyCheckSummary, enforceCopy, type CopyCheck } from "./design-copy";
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
 import { designToPng, fontCatalogText, loadImage, sanitizeDesign, SIZES, type Design, type FontCatalog } from "./design";
@@ -454,6 +455,9 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
   ].slice(0, maxImgs);
   const blobs = (await Promise.all(visuals.map((v) => smallImage(v.url)))).map((b, i) => (b ? { b, label: visuals[i].label } : null)).filter(Boolean) as { b: Blob; label: string }[];
 
+  // Texto obrigatório de cada peça (vem da copy aprovada; o design não pode inventar outro)
+  const spec = artTextsFor(c.format, copy, pieces);
+  const extras = [knowledge.client.name, knowledge.client.profile?.website ?? "", knowledge.client.profile?.website?.replace(/^https?:\/\/(www\.)?/, "") ?? ""].map((x) => String(x ?? "").trim()).filter(Boolean);
   const slugs = ["art-director", "graphic-designer"];
   onStep?.("Diretor de arte criando as peças…");
   const r = (await jsonWithImages(sample,
@@ -465,7 +469,9 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     `título/chamada com a fonte principal em peso forte (Black/ExtraBold/Bold, 80–130px), apoio/subtítulo em peso médio (Medium/SemiBold, 44–60px), texto corrido e detalhes em peso leve ou regular (Light/Regular, 34–42px), CTA com destaque (Bold, caixa alta se combinar com a marca). ` +
     `Use os pesos disponíveis de cada família (fontWeight com os valores listados) e o itálico quando existir e fizer sentido; combine a fonte principal com a secundária quando houver, sem passar de 2 famílias por peça. ` +
     `Contraste de peso e tamanho entre os níveis, entrelinha justa nos títulos (1.0–1.1) e mais aberta no texto (1.3–1.4), alinhamento consistente; mantenha a mesma escala tipográfica em todas as peças. ` +
-    `\nO texto da arte vem da copy (não invente outro) e deve ser curto; NÃO coloque a legenda na arte; use imagens e logos do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas, degradês e tipografia. ` +
+    `\nTEXTO DA ARTE (regra mais importante): use EXATAMENTE os textos listados em "Texto obrigatório por peça", palavra por palavra, na peça indicada — não reescreva, não resuma, não traduza, não acrescente frases, selos, números ou slogans que não estejam lá (exceção: nome/@ do cliente junto do logo). Se um texto for longo, quebre em linhas ou em duas camadas, sem mudar as palavras. ` +
+    `\nBRIEFING: a composição e as imagens devem comunicar o gancho, a mensagem central e a abordagem do briefing; siga a indicação visual de cada slide ("visual") quando houver. ` +
+    `\nNÃO coloque a legenda na arte; use imagens e logos do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas, degradês e tipografia. ` +
     `As camadas são desenhadas na ordem (a primeira fica no fundo). Coordenadas em px a partir do canto superior esquerdo; a caixa do texto (w,h) deve comportar o texto no tamanho escolhido.` +
     `\n\n${ART_DIRECTION}` +
     (instruction ? `\n\nOrientação da equipe: ${instruction}` : "") +
@@ -473,14 +479,20 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}` +
     `\n\n## Ícones disponíveis (use com moderação, como apoio — nunca como enfeite gratuito)\n${Object.keys(ICONS).join(", ")}` +
     `\n\n## Arquivos visuais disponíveis (o tom indica sobre qual fundo cada um funciona)\n${fileList || "(nenhum — use só formas e texto)"}` +
-    `\n\n## Copy aprovada para a arte\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
+    `\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}` +
+    `\n\n## Copy aprovada (referência; indicação visual de cada slide em "visual")\n${JSON.stringify({ headline: copy.headline, artText: copy.artText, slides: copy.slides, stories: copy.stories, hook: copy.script?.hook, cta: copy.cta })}` +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body, caption: undefined })}` +
     (c.designs?.length ? `\n\n## Design atual (melhore a partir dele)\n${JSON.stringify(c.designs).slice(0, 20000)}` : "") +
     `\n\nResponda só com JSON: {"designs": [{"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}]}`,
     tierFor(skills, slugs, "complex"), blobs.map((x) => x.b))) as { designs?: Partial<Design>[] };
   const raw = Array.isArray(r?.designs) ? r.designs : [];
   if (!raw.length) throw new Error("O Claude não devolveu nenhuma peça. Tente de novo.");
-  const polish = (list: Partial<Design>[]) => list.slice(0, pieces).map((d, i) => checkDesign(sanitizeDesign(d, c.format, brand, files, i, fonts), { files, tones, brand, fonts, fix: true }).design);
+  let copyCheck: CopyCheck = { fixed: 0, removed: [], added: [] };
+  const polish = (list: Partial<Design>[]) => {
+    // Primeiro o texto exato da copy, depois a checagem de qualidade (contraste, margens) já com o texto final
+    const r = enforceCopy(list.slice(0, pieces).map((d, i) => sanitizeDesign(d, c.format, brand, files, i, fonts)), spec, extras); copyCheck = r.check;
+    return r.designs.map((d) => checkDesign(d, { files, tones, brand, fonts, fix: true }).design);
+  };
   let designs = polish(raw);
 
   // Revisão com a arte renderizada: o diretor de arte vê o resultado e corrige
@@ -493,21 +505,24 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
         const rv = (await sample.json(
           `${GENERAL_RULES}\n\n${skillsText(skills, ["art-director"])}\n\nVocê é o DIRETOR DE ARTE fazendo a revisão final. As imagens anexadas são ${renders.length} peça(s) renderizada(s) deste design (na ordem), para o cliente ${knowledge.client.name}.` +
           `\nAvalie com rigor: contraste (texto e logo legíveis sobre o que está atrás), hierarquia visual e tipográfica, harmonia de cores (só a paleta da marca), alinhamento e respiro, profundidade e acabamento, consistência entre peças, aderência à identidade e às referências, texto cortado ou fora da caixa.` +
-          `\nDevolva o design CORRIGIDO (mesmo número de peças, mesmos ids de arquivos, mesmas fontes da marca) — refaça o que for preciso para ficar em nível de agência premium.` +
+          `\nDevolva o design CORRIGIDO (mesmo número de peças, mesmos ids de arquivos, mesmas fontes da marca) — refaça o que for preciso para ficar em nível de agência premium. NÃO altere as palavras dos textos: eles são a copy aprovada (abaixo); só mude posição, tamanho, peso, cor e quebra de linha.` +
+          `\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}` +
           `\n\n${ART_DIRECTION}\n\n## Identidade visual\n${clientContext(knowledge, { history: false, references: false }).split("## Identidade visual")[1]?.split("##")[0] ?? ""}` +
           `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}\n\n## Arquivos visuais\n${fileList || "(nenhum)"}` +
           `\n\n## Design atual (JSON)\n${JSON.stringify(designs).slice(0, 60000)}` +
           `\n\nResponda só com JSON: {"score": number (0-10, antes da correção), "summary": string (o que corrigiu, curto), "designs": [{"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}]}`,
           { modelTier: "complex", images: renders })) as { score?: number; summary?: string; designs?: Partial<Design>[] };
         if (Array.isArray(rv?.designs) && rv.designs.length) designs = polish(rv.designs.length >= designs.length ? rv.designs : [...rv.designs, ...designs.slice(rv.designs.length)]);
-        return { designs, review: { score: Number(rv?.score) || 0, summary: String(rv?.summary ?? "") } };
+        const note = copyCheckSummary(copyCheck);
+        return { designs, review: { score: Number(rv?.score) || 0, summary: [String(rv?.summary ?? ""), note && `Texto: ${note}`].filter(Boolean).join(" · ") } };
       } catch (e) {
         if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
         // revisão falhou: fica com a primeira versão (já checada)
       }
     }
   }
-  return { designs };
+  const note = copyCheckSummary(copyCheck);
+  return { designs, ...(note ? { review: { score: 0, summary: `Texto: ${note}` } } : {}) };
 }
 
 /** Refaz UMA peça usando a foto escolhida pela equipe: o Claude vê a foto e ajusta a composição ao redor dela. */
