@@ -19,7 +19,7 @@ export interface Brand {
 
 export interface Client {
   id: string; name: string; segment?: string; status: "ACTIVE" | "PAUSED" | "ARCHIVED"; contractedPostsPerMonth?: number | null;
-  profile?: Profile; brand?: Brand; imageFolders?: string[]; avatarUrl?: string | null; avatarAssetId?: string | null; profileSuggestion?: import("./ai").ProfileSuggestion | null; driveFolder?: { id: string; name: string; url: string } | null; createdAt: string; updatedAt?: string;
+  profile?: Profile; brand?: Brand; imageFolders?: string[]; avatarUrl?: string | null; avatarAssetId?: string | null; profileSuggestion?: import("./ai").ProfileSuggestion | null; driveFolder?: { id: string; name: string; url: string } | null; canvaBrandKit?: { id: string; name: string } | null; createdAt: string; updatedAt?: string;
 }
 
 export type FileKind = "IMAGE" | "VIDEO" | "LOGO" | "GRAPHIC_ELEMENT" | "TEXTURE" | "ICON" | "FRAME" | "TEMPLATE" | "FONT" | "APPROVED_DESIGN" | "REJECTED_DESIGN" | "DOCUMENT" | "BRAND_MANUAL";
@@ -69,7 +69,9 @@ export interface Content {
   format: Format; objective?: string; funnelStage?: Funnel; contentType?: string; priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string } | null;
   archivedAt?: string | null; archivedFrom?: ContentStatus | null;
-  designs?: Design[] | null; designAt?: string | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
+  designs?: Design[] | null; designAt?: string | null;
+  /** Design criado no Canva a partir deste post (link de edição) */
+  canva?: { designId: string; url: string; at: string; by: string | null; brandKitId?: string | null } | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
 }
 

@@ -119,6 +119,11 @@
   const mcp = {
     callTool: async (server, tool, input) => {
       window.__mcpCalls = (window.__mcpCalls || []).concat([{ tool, input }]);
+      if (server === "Canva") {
+        if (tool === "list-brand-kits") return { payload: { items: [{ id: "kit1", name: "Beleg Kit" }, { id: "kit2", name: "Outro" }] } };
+        if (tool === "create-design") { window.__canvaBrief = input; return { payload: { job_id: "job1", status: "pending", continuation_token: "t1", polling_policy: { wait_seconds: 0 } } }; }
+        if (tool === "get-create-design-async-job") return { payload: { job_id: "job1", status: "completed", design: { id: "DTESTE12345", url: "https://canva.link/teste", edit_url: "https://canva.link/teste" } } };
+      }
       if (server !== "Google Drive") throw { code: "server_not_connected", message: "x" };
       await new Promise((r) => setTimeout(r, 30));
       if (tool === "search_files") {

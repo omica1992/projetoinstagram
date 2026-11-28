@@ -75,6 +75,18 @@ const B = "http://localhost:8090/harness.html";
     await page.click("button[aria-label='Fechar']");
     await page.reload(); await page.getByText("Painel da operação").waitFor().catch(() => {});
     step("galeria: todos os posts juntos, em ordem de data, abrindo com navegação");
+    await page.evaluate(async () => { const db = await window.claude.use("db"); await db.doc("clients/c1").set({ name: "Beleg", status: "ACTIVE", profile: {}, brand: {}, createdAt: "2026-01-01" }); await db.doc("contents/cv").set({ clientId: "c1", status: "DESIGN", title: "Post Canva", date: "2026-12-20", format: "CAROUSEL", body: { hook: "Gancho X" }, copy: { slides: [{ title: "Título 1", text: "Texto 1" }, { title: "Título 2", text: "Texto 2" }], cta: "Fale com a gente" }, createdAt: "2026-11-01" }); });
+    await page.evaluate(() => (location.hash = "producao-cv"));
+    await page.getByRole("dialog", { name: "Post Canva" }).waitFor();
+    await page.click("button:has-text('Criar no Canva')");
+    await page.selectOption(".canva-pop select", "kit1");
+    await page.click(".canva-pop button:has-text('Criar com o kit Beleg Kit')");
+    await page.getByText(/✓ Pronto — Canva: Post Canva/).waitFor({ timeout: 20000 });
+    await page.getByRole("link", { name: "Abrir no Canva ↗" }).waitFor();
+    const cv = await page.evaluate(async () => { const db = await window.claude.use("db"); return { c: (await db.doc("contents/cv").get()).data(), cl: (await db.doc("clients/c1").get()).data(), brief: window.__canvaBrief }; });
+    if (cv.c.canva?.url !== "https://canva.link/teste" || cv.cl.canvaBrandKit?.id !== "kit1") throw new Error("canva: " + JSON.stringify(cv.c.canva) + JSON.stringify(cv.cl.canvaBrandKit));
+    if (cv.brief.brand_kit_id !== "kit1" || !cv.brief.brief.includes("“Título 2” | “Texto 2” | “Fale com a gente”") || cv.brief.format !== "Instagram Post (Portrait)") throw new Error("briefing do Canva: " + JSON.stringify(cv.brief));
+    step("Criar no Canva: kit da marca salvo no cliente, texto exato por página, link de edição guardado no post");
     if (errors.length) throw new Error(errors.join("\n"));
     step("sem erros de JavaScript");
   } catch (e) { console.log("✗", e.message); process.exitCode = 1; }

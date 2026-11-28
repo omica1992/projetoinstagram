@@ -13,6 +13,7 @@ import { FORMAT_CLASS } from "./plans";
 import { DesignStrip, DesignStudio, DesignThumb } from "./design";
 import { useClientAssets } from "./calendar";
 import { ClientAvatar } from "../ui/avatar";
+import { CanvaButton } from "../ui/canva";
 import { bringDriveImages } from "./drive";
 import { runJob } from "../lib/jobs";
 import { useJobs } from "../ui/jobs";
@@ -437,6 +438,7 @@ function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, k
                 : c.status === "COPY" ? <Button small onClick={() => setStudio(true)}>Já gerar o design</Button> : null)}
               {!["COPY", "DESIGN"].includes(c.status) && Boolean(c.designs?.length) && <Button small onClick={() => setStudio(true)}>Ver design ({c.designs!.length})</Button>}
               {c.status === "VALIDATION" && p.sample && c.copy && <Button small busy={busy === "rev"} onClick={review}>Revisar com Claude</Button>}
+              {c.copy && (["COPY", "DESIGN", "VALIDATION"].includes(c.status) || c.canva) && <CanvaButton content={c} />}
               <span className="actionbar-sep" />
               {(c.copy?.caption || copy.caption) && <Button small variant="ghost" onClick={copyCaption}>Copiar legenda</Button>}
               {c.planId && <Button small variant="ghost" onClick={() => go("plano-" + c.planId)}>Ver no planejamento</Button>}
