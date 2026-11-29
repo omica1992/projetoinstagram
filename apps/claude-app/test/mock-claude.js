@@ -60,6 +60,7 @@
       return { reply: "Feito.", operations: ids.length ? [{ action: "UPDATE", id: ids[0], changes: { format: "CAROUSEL", hook: "Gancho do chat" } }] : [] };
     }
     if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", duration: 15, narration: "Oi, hoje eu te mostro como nasce o nosso pão.", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }, { seconds: 12, narration: "Veja a massa", visual: "mãos sovando", onScreenText: "Fermentação natural" }], audio: "acústico", recordingTips: ["Luz natural"] }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
+    if (text.includes("Corrija SOMENTE os problemas listados")) { window.__fixPrompt = text; return {}; }
     if (text.includes("Defina o CONCEITO de direção de arte")) { window.__conceptPrompt = text; return { style: "composição em camadas", idea: "Foto da equipe recortada saindo do grid", focal: "título", composition: "assimétrica", imagery: "img1 recortada", elements: ["ícones em órbita"], depth: "3 planos", typography: "palavra em destaque", slides: ["capa", "miolo"], avoid: ["template"] }; }
     if (text.includes("em CAMADAS editáveis") || text.includes("DIRETOR DE ARTE fazendo a revisão final")) {
       const review = text.includes("DIRETOR DE ARTE fazendo a revisão final");

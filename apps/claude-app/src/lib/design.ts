@@ -55,7 +55,7 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
       shadow: sh,
       id: `l${i}`, type, name: String(l.name ?? type).slice(0, 40),
       x: clamp(l.x, -width, width * 2, 0), y: clamp(l.y, -height, height * 2, 0),
-      w: clamp(l.w, 10, width * 2, width), h: clamp(l.h, 10, height * 2, 100), opacity: clamp(l.opacity, 0, 1, 1),
+      w: clamp(l.w, 1, width * 2, width), h: clamp(l.h, 1, height * 2, 100), opacity: clamp(l.opacity, 0, 1, 1),
     };
     if (type === "text") {
       const fam = matchFamily(fonts, l.fontFamily) ?? fonts[0]?.family ?? String(l.fontFamily || brand.primaryFont || "Inter");
@@ -68,7 +68,7 @@ export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Bran
     }
     if (type === "rect" || type === "ellipse") {
       const g = l.gradient && typeof l.gradient === "object" ? { from: color(l.gradient.from, fallbackColor), to: color(l.gradient.to, "#000000"), angle: clamp(l.gradient.angle, 0, 360, 90), fromOpacity: clamp(l.gradient.fromOpacity, 0, 1, 1), toOpacity: clamp(l.gradient.toOpacity, 0, 1, 1) } : null;
-      const st = l.stroke && typeof l.stroke === "object" ? { color: color(l.stroke.color, fallbackColor), width: clamp(l.stroke.width, 1, 40, 4) } : null;
+      const st = l.stroke && typeof l.stroke === "object" ? { color: color(l.stroke.color, fallbackColor), width: clamp(l.stroke.width, 0.5, 40, 4) } : null;
       return [{ ...base, fill: color(l.fill, fallbackColor), radius: clamp(l.radius, 0, 600, 0), gradient: g, stroke: st }];
     }
     if (type === "icon") return [{ ...base, icon: l.icon, color: color(l.color, fallbackColor), strokeWidth: clamp(l.strokeWidth, 0.5, 4, 2) }];
@@ -179,6 +179,26 @@ export function loadImage(url: string) {
   return imageCache.get(url)!;
 }
 
+const trimCache = new WeakMap<HTMLImageElement, { x: number; y: number; w: number; h: number }>();
+/** Área visível (sem a margem transparente) de um PNG — logos exportados em quadrados grandes ficam no tamanho certo. */
+export function visibleBox(img: HTMLImageElement) {
+  const hit = trimCache.get(img); if (hit) return hit;
+  const full = { x: 0, y: 0, w: img.width, h: img.height };
+  try {
+    const sc = Math.min(1, 400 / Math.max(img.width, img.height));
+    const cw = Math.max(1, Math.round(img.width * sc)), ch = Math.max(1, Math.round(img.height * sc));
+    const c = document.createElement("canvas"); c.width = cw; c.height = ch;
+    const g = c.getContext("2d")!; g.drawImage(img, 0, 0, cw, ch);
+    const d = g.getImageData(0, 0, cw, ch).data;
+    let x0 = cw, y0 = ch, x1 = -1, y1 = -1;
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (d[(y * cw + x) * 4 + 3] > 12) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    const box = x1 < 0 ? full : { x: x0 / sc, y: y0 / sc, w: (x1 - x0 + 1) / sc, h: (y1 - y0 + 1) / sc };
+    // Só recorta quando a margem é relevante (> 8% de cada lado em média)
+    const res = box.w * box.h < img.width * img.height * 0.7 ? box : full;
+    trimCache.set(img, res); return res;
+  } catch { trimCache.set(img, full); return full; }
+}
+
 const iconCache = new Map<string, Promise<HTMLImageElement>>();
 /** Ícone vetorial como imagem (SVG com a cor e a espessura pedidas), nítido em qualquer tamanho. */
 export function iconImage(name: string, color: string, stroke: number) {
@@ -267,12 +287,14 @@ export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: Cl
       if (f) {
         try {
           const img = await loadImage(f.url);
-          const s = l.fit === "contain" ? Math.min(l.w / img.width, l.h / img.height) : Math.max(l.w / img.width, l.h / img.height);
-          const w = img.width * s, h = img.height * s;
+          const src = l.fit === "contain" && /png|webp|gif/.test(f.mimeType ?? "") ? visibleBox(img) : { x: 0, y: 0, w: img.width, h: img.height };
+          const s = l.fit === "contain" ? Math.min(l.w / src.w, l.h / src.h) : Math.max(l.w / img.width, l.h / img.height);
+          const w = src.w * s, h = src.h * s;
           if (l.shadow && l.fit === "contain") applyShadow(ctx, l); // sombra acompanha o contorno de logos/recortes
           else if (l.shadow) { applyShadow(ctx, l); ctx.fillStyle = "#000"; ctx.beginPath(); ctx.roundRect(l.x, l.y, l.w, l.h, l.radius ?? 0); ctx.fill(); ctx.shadowColor = "transparent"; }
           if (l.fit !== "contain" || l.radius) { ctx.beginPath(); ctx.roundRect(l.x, l.y, l.w, l.h, l.radius ?? 0); ctx.clip(); }
-          ctx.drawImage(img, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
+          if (l.fit === "contain") ctx.drawImage(img, src.x, src.y, src.w, src.h, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
+          else ctx.drawImage(img, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
         } catch { /* imagem indisponível */ }
       }
     } else if (l.type === "icon" && l.icon && ICONS[l.icon]) {

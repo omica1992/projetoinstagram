@@ -1,7 +1,8 @@
 import { creditText, downloadUrl, searchPhotos, unsplashErrorMessage, type StockPhoto } from "../lib/unsplash";
 import { statusAfterEdit, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
-import { adaptPieceWithPhoto, designFiles, generateDesign } from "../lib/ai";
+import { adaptPieceWithPhoto, designFiles, designTextIssues, fixDesignTexts, generateDesign } from "../lib/ai";
+import { issuesText } from "../lib/design-copy";
 import type { ClientKnowledge } from "../lib/ai";
 import { audit, clean, now } from "../lib/data";
 import { drawDesign, designToPng, EXTRA_FONTS, iconImage, layerAt, loadBrandFonts, loadedWeights, loadGoogleFont, nearestWeight, SIZES, type Design, type DesignLayer, type FontCatalog } from "../lib/design";
@@ -116,6 +117,21 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     const t = setTimeout(() => setIssues(checkDesign(d, { files, tones, brand: k.client.brand ?? {}, fonts }).issues), 250);
     return () => clearTimeout(t);
   }, [d, tones, fonts, fontsReady]);
+  // Conferência dos textos com a copy aprovada (falta, fora da copy, repetido, sobreposto)
+  const textCheck = c.copy && designs.length && k ? designTextIssues(c, c.copy, designs, k.client.name) : null;
+  const textIssues = textCheck?.issues ?? [];
+  function fixTexts() {
+    if (!k || !c.copy || !p.sample) return;
+    const kn = k, copy = c.copy, current = designs;
+    void runJob({ label: `Textos do design: ${c.title}`, kind: "design-text", target: c.id, href: `producao-${c.id}` }, async (step) => {
+      step("Designer corrigindo os textos…");
+      try {
+        const r = await fixDesignTexts(p.sample!, skills.data, kn, c, copy, fonts, current);
+        await saveDesignToContent(p, c.id, r.designs, "Textos corrigidos pelo Claude", "AI");
+        return r.remaining ? `corrigido; ainda confira: ${r.remaining}` : "textos conferidos com a copy.";
+      } catch (e) { throw new Error((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e)); }
+    });
+  }
   function autoFix(all: boolean) {
     if (!k) return;
     const opts = { files, tones, brand: k.client.brand ?? {}, fonts, fix: true };
@@ -398,12 +414,19 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
               </div>
               <div className="side stack">
                 <Card title="Checagem de qualidade" actions={!ro && issues.some((i) => i.fixable) && <Button small variant="primary" onClick={() => autoFix(designs.length === 1)}>Corrigir{designs.length > 1 ? " esta peça" : ""}</Button>}>
-                  {issues.length === 0 ? <p className="small text-good">✓ Contraste, margens e textos ok.</p> : (
+                  {issues.length === 0 ? <p className={cx("small", textIssues.length ? "muted" : "text-good")}>{textIssues.length ? "Contraste e margens ok." : "✓ Contraste, margens e textos ok."}</p> : (
                     <ul className="plain-list small quality-list">
                       {issues.map((q, n) => <li key={n}><button className={cx("link", q.severity === "erro" ? "text-bad" : "text-warn")} onClick={() => q.layerId && setSel(q.layerId)}>{q.severity === "erro" ? "●" : "○"} {q.message}</button></li>)}
                     </ul>
                   )}
                   {!ro && designs.length > 1 && issues.length > 0 && <button className="link small" onClick={() => autoFix(true)}>Corrigir todas as peças</button>}
+                  {textIssues.length > 0 && (
+                    <div className="text-issues">
+                      <p className="small"><strong>Textos x copy aprovada</strong></p>
+                      <pre className="tiny">{issuesText(textIssues)}</pre>
+                      {!ro && p.sample && <Button small variant="primary" busy={jobsNow.some((j) => j.status === "running" && j.kind === "design-text" && j.target === c.id)} onClick={fixTexts}>Claude corrige os textos</Button>}
+                    </div>
+                  )}
                 </Card>
                 <Card title="Camadas" actions={!ro && <span className="row"><Button small onClick={() => addLayer("text")}>+ Texto</Button><Button small onClick={() => addLayer("rect")}>+ Forma</Button><Button small onClick={() => addLayer("ellipse")}>+ Círculo</Button><Button small onClick={() => setPicker("add")}>+ Foto</Button><Button small onClick={() => setPicker("icon")}>+ Ícone</Button></span>}>
                   <ul className="plain-list small layer-list">

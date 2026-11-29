@@ -2,110 +2,127 @@ import type { Copy, Content } from "./model";
 import type { Design, DesignLayer } from "./design";
 
 /**
- * Fidelidade ao texto aprovado: o design só pode usar os textos da copy (e o que o briefing permite).
- * `artTextsFor` diz o texto de cada peça; `enforceCopy` confere as camadas de texto que o Claude devolveu:
- * corrige paráfrases para o texto exato, remove frases inventadas e repõe o que faltou.
+ * Fidelidade ao texto aprovado, SEM desmontar o layout.
+ * `artTextsFor` quebra o texto de cada peça em unidades (uma por linha da copy). `checkCopy` confere as camadas:
+ * corrige só paráfrases claras no próprio lugar e devolve o que falta, o que foi inventado e os textos sobrepostos.
+ * Nunca empilha camadas nem joga o texto todo numa caixa: quem corrige o que sobrar é o Claude (passo de correção).
  */
-export interface PieceText { piece: number; texts: string[] }
+export interface PieceText { piece: number; texts: string[]; optional: string[] }
 
-const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9@#%$ ]+/g, " ").replace(/\s+/g, " ").trim();
-const words = (s: string) => new Set(norm(s).split(" ").filter((w) => w.length > 2));
+export const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9@#%$ ]+/g, " ").replace(/\s+/g, " ").trim();
+const words = (s: string) => norm(s).split(" ").filter((w) => w.length > 2);
 
-/** Semelhança por palavras (0–1), olhando o lado menor — tolera quebra do texto em duas camadas. */
+/** Semelhança por palavras (0–1) em relação ao texto maior — paráfrase só conta se o tamanho for parecido. */
 export function similarity(a: string, b: string): number {
-  const A = words(a), B = words(b);
+  const A = new Set(words(a)), B = new Set(words(b));
   if (!A.size || !B.size) return norm(a) === norm(b) ? 1 : 0;
   let hit = 0; for (const w of A) if (B.has(w)) hit++;
-  return hit / Math.min(A.size, B.size);
+  return hit / Math.max(A.size, B.size);
+}
+
+/** Linhas da copy que são instrução e não texto de arte (ex.: "logo fivecor", "[foto da equipe]"). */
+const isInstruction = (line: string) => /^\s*(logo|logotipo|assinatura|foto|imagem|ícone|icone)\b/i.test(line) || /^\s*\(.*\)\s*$/.test(line);
+
+/** Quebra um bloco em unidades de texto (linhas), sem repetir. */
+function units(...blocks: (string | undefined | null)[]): string[] {
+  const out: string[] = [];
+  for (const b of blocks) {
+    for (const raw of String(b ?? "").split(/\n+/)) {
+      const t = raw.trim();
+      if (!t || isInstruction(t)) continue;
+      if (out.some((u) => norm(u).includes(norm(t)))) continue; // já contido em outra unidade
+      for (let i = out.length - 1; i >= 0; i--) if (norm(t).includes(norm(out[i]))) out.splice(i, 1); // esta contém outra
+      out.push(t);
+    }
+  }
+  return out;
 }
 
 export function artTextsFor(format: Content["format"], copy: Copy, pieces: number): PieceText[] {
-  const clean = (xs: (string | undefined | null)[]) => xs.map((x) => (x ?? "").trim()).filter(Boolean);
+  const cta = (copy.cta ?? "").trim();
   if (format === "CAROUSEL") return Array.from({ length: pieces }, (_, i) => {
     const s = copy.slides?.[i];
-    return { piece: i, texts: clean([s?.title, s?.text, i === pieces - 1 ? copy.cta : undefined]) };
+    return { piece: i, texts: units(s?.title, s?.text), optional: i === pieces - 1 && cta ? [cta] : [] };
   });
-  if (format === "STORIES") return Array.from({ length: pieces }, (_, i) => ({ piece: i, texts: clean([copy.stories?.[i]?.text, i === pieces - 1 ? copy.cta : undefined]) }));
-  if (format === "REELS") return [{ piece: 0, texts: clean([copy.headline || copy.script?.hook]) }];
-  return [{ piece: 0, texts: clean([copy.headline, copy.artText, copy.cta]) }];
+  if (format === "STORIES") return Array.from({ length: pieces }, (_, i) => ({ piece: i, texts: units(copy.stories?.[i]?.text), optional: i === pieces - 1 && cta ? [cta] : [] }));
+  if (format === "REELS") return [{ piece: 0, texts: units(copy.headline || copy.script?.hook), optional: [] }];
+  // Feed/foto: o texto da arte (artText) manda; o título só entra se não estiver dentro dele
+  const texts = copy.artText?.trim() ? units(copy.artText, copy.headline && !norm(copy.artText).includes(norm(copy.headline)) ? copy.headline : "") : units(copy.headline);
+  return [{ piece: 0, texts, optional: cta ? [cta] : [] }];
 }
 
 export function artTextSpec(spec: PieceText[]): string {
-  return spec.map((p) => `Peça ${p.piece + 1}: ${p.texts.length ? p.texts.map((t) => `“${t}”`).join(" | ") : "(sem texto obrigatório: só imagem/logo)"}`).join("\n");
+  return spec.map((p) => `Peça ${p.piece + 1}: ${p.texts.length ? p.texts.map((t) => `“${t}”`).join(" | ") : "(sem texto obrigatório: só imagem/logo)"}${p.optional.length ? ` — opcional: ${p.optional.map((t) => `“${t}”`).join(" | ")}` : ""}`).join("\n");
 }
 
-export interface CopyCheck { fixed: number; removed: string[]; added: string[] }
+export interface CopyIssues { piece: number; missing: string[]; invented: string[]; overlaps: string[]; repeated: string[] }
+export interface CopyCheck { fixed: number; issues: CopyIssues[] }
 
-/** Confere e corrige os textos das peças. `extras` = textos sempre permitidos (nome do cliente, @, site, telefone). */
-export function enforceCopy(designs: Design[], spec: PieceText[], extras: string[] = []): { designs: Design[]; check: CopyCheck } {
-  const check: CopyCheck = { fixed: 0, removed: [], added: [] };
+const area = (l: DesignLayer) => Math.max(0, l.w) * Math.max(0, l.h);
+function overlap(a: DesignLayer, b: DesignLayer) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? (w * h) / Math.max(1, Math.min(area(a), area(b))) : 0;
+}
+
+/** Confere textos e sobreposições. Só altera o texto de uma camada quando é a mesma frase com pequenas diferenças. */
+export function checkCopy(designs: Design[], spec: PieceText[], extras: string[] = []): { designs: Design[]; check: CopyCheck } {
+  const check: CopyCheck = { fixed: 0, issues: [] };
   const out = designs.map((d, i) => {
-    const required = spec[i]?.texts ?? [];
-    if (!required.length && !spec[i]) return d;
-    const used = new Set<number>();
-    const layers: DesignLayer[] = [];
-    const partials = new Map<number, number[]>(); // obrigatório → camadas com pedaços dele
-    const slots: { at: number; layer: DesignLayer }[] = [];
-    for (const l of d.layers) {
-      if (l.type !== "text" || !l.text?.trim()) { layers.push(l); continue; }
-      const t = l.text.trim();
-      if (extras.some((x) => x && similarity(t, x) >= 0.8)) { layers.push(l); continue; }
-      // Texto que é parte exata de um obrigatório (quebrado em duas camadas): mantém
-      const part = required.findIndex((r) => norm(r).includes(norm(t)) && norm(t).length >= 3);
-      if (part >= 0) { used.add(part); partials.set(part, [...(partials.get(part) ?? []), layers.length]); layers.push(l); continue; }
-      let best = -1, score = 0;
-      required.forEach((r, k) => { const s = similarity(t, r); if (s > score) { score = s; best = k; } });
-      if (best >= 0 && score >= 0.5) {
-        used.add(best);
-        if (norm(t) !== norm(required[best])) check.fixed++;
-        layers.push({ ...l, text: required[best] });
-      } else {
-        // Frase inventada pelo modelo: o lugar dela (posição e estilo) fica reservado para um texto da copy que faltar
-        slots.push({ at: layers.length, layer: l });
-        layers.push(l);
-      }
-    }
-    // Pedaços que não cobrem o texto inteiro (frase cortada): a primeira camada recebe o texto completo
-    const drop = new Set<number>();
-    for (const [k, idxs] of partials) {
-      const covered = idxs.reduce((n, j) => n + norm(layers[j].text ?? "").length, 0);
-      if (covered >= norm(required[k]).length * 0.9) continue;
-      layers[idxs[0]] = { ...layers[idxs[0]], text: required[k] };
-      idxs.slice(1).forEach((j) => drop.add(j));
-      check.fixed++;
-    }
-    // Textos da copy que faltaram ocupam primeiro os lugares das frases inventadas (do maior para o menor)
-    const missing = required.map((r, k) => ({ r, k })).filter(({ r, k }) => !used.has(k) && !layers.some((l, j) => l.type === "text" && !slots.some((x) => x.at === j) && norm(l.text ?? "").includes(norm(r))));
-    const bySize = [...slots].sort((a, b) => (b.layer.fontSize ?? 0) - (a.layer.fontSize ?? 0));
-    for (const m of [...missing]) {
-      const slot = bySize.shift(); if (!slot) break;
-      layers[slot.at] = { ...slot.layer, text: m.r };
-      used.add(m.k); check.fixed++;
-    }
-    for (const sl of bySize) { drop.add(sl.at); check.removed.push(sl.layer.text ?? ""); }
-    if (drop.size) { const keep = layers.filter((_, j) => !drop.has(j)); layers.length = 0; layers.push(...keep); }
-    // Repõe os textos obrigatórios que ainda ficaram de fora, no estilo do menor texto da peça
-    const texts = layers.filter((l) => l.type === "text");
-    const base = [...texts].sort((a, b) => (a.fontSize ?? 40) - (b.fontSize ?? 40))[0];
-    let y = Math.max(0, ...texts.map((l) => l.y + l.h)) + 24;
-    required.forEach((r, k) => {
-      if (used.has(k) || layers.some((l) => l.type === "text" && norm(l.text ?? "").includes(norm(r)))) return;
-      const size = texts.length === 1 ? Math.max(34, Math.round((base?.fontSize ?? 88) * 0.45)) : base?.fontSize ?? 44;
-      const h = Math.ceil(size * 1.35 * Math.max(1, Math.ceil(r.length / Math.max(8, (d.width - 160) / (size * 0.55)))));
-      if (y + h > d.height - 40) y = Math.max(40, d.height - 40 - h);
-      layers.push({ id: `txt-${i}-${k}`, type: "text", name: "Texto da copy", text: r, x: base?.x ?? 80, y, w: base?.w ?? d.width - 160, h, fontFamily: base?.fontFamily, fontSize: size, fontWeight: texts.length === 1 ? 400 : base?.fontWeight ?? 500, color: base?.color ?? "#FFFFFF", align: base?.align ?? "left", lineHeight: 1.3 });
-      y += h + 16;
-      check.added.push(r);
+    const p = spec[i]; if (!p) return d;
+    const allowed = [...p.texts, ...p.optional, ...extras.filter(Boolean)];
+    const joined = norm(allowed.join(" "));
+    const vocab = new Set(words(allowed.join(" ")));
+    const invented: string[] = [];
+    const layers = d.layers.map((l) => {
+      if (l.type !== "text" || !l.text?.trim()) return l;
+      const t = l.text.trim(), nt = norm(t);
+      if (!nt || joined.includes(nt)) return l; // trecho exato (pode estar quebrado em várias camadas)
+      // Paráfrase da mesma frase (tamanho parecido): troca pelo texto aprovado, mantendo estilo e posição
+      let best = "", score = 0;
+      for (const u of allowed) { const s = similarity(t, u); if (s > score) { score = s; best = u; } }
+      const ratio = best ? nt.length / Math.max(1, norm(best).length) : 0;
+      if (score >= 0.7 && ratio > 0.6 && ratio < 1.5) { check.fixed++; return { ...l, text: l.uppercase || t === t.toUpperCase() ? best.toUpperCase() : best }; }
+      const ws = words(t); const out = ws.filter((w) => !vocab.has(w)).length;
+      if (ws.length && out / ws.length > 0.4) invented.push(t);
+      return l;
     });
+    const all = norm(layers.filter((l) => l.type === "text").map((l) => l.text ?? "").join(" "));
+    const missing = p.texts.filter((u) => !all.includes(norm(u)));
+    const texts = layers.filter((l) => l.type === "text" && l.text?.trim());
+    const overlaps: string[] = [];
+    for (let a = 0; a < texts.length; a++) for (let b = a + 1; b < texts.length; b++) if (overlap(texts[a], texts[b]) > 0.15) overlaps.push(`“${texts[a].text!.slice(0, 30)}” × “${texts[b].text!.slice(0, 30)}”`);
+    // Mesmo texto repetido em duas camadas (ex.: o bloco inteiro e os pedaços dele)
+    const repeated: string[] = [];
+    for (let a = 0; a < texts.length; a++) for (let b = 0; b < texts.length; b++) {
+      if (a === b) continue;
+      const na = norm(texts[a].text!), nb = norm(texts[b].text!);
+      if (nb.length >= 12 && na.length > nb.length && na.includes(nb) && !repeated.includes(texts[a].text!.slice(0, 60))) repeated.push(texts[a].text!.slice(0, 60));
+    }
+    if (missing.length || invented.length || overlaps.length || repeated.length) check.issues.push({ piece: i, missing, invented, overlaps, repeated });
     return { ...d, layers };
   });
   return { designs: out, check };
 }
 
+/** Lista para o passo de correção do Claude. */
+export function issuesText(issues: CopyIssues[]): string {
+  return issues.map((x) => [
+    `Peça ${x.piece + 1}:`,
+    x.missing.length ? `  - FALTA (incluir exatamente, na hierarquia certa): ${x.missing.map((t) => `“${t}”`).join(" | ")}` : "",
+    x.invented.length ? `  - NÃO ESTÁ NA COPY (remover ou trocar pelo texto aprovado): ${x.invented.map((t) => `“${t.slice(0, 80)}”`).join(" | ")}` : "",
+    x.repeated.length ? `  - TEXTO REPETIDO (a camada repete trechos de outras; remova a duplicata): ${x.repeated.map((t) => `“${t}”`).join(" | ")}` : "",
+    x.overlaps.length ? `  - TEXTOS SOBREPOSTOS (reposicionar/redimensionar): ${x.overlaps.join("; ")}` : "",
+  ].filter(Boolean).join("\n")).join("\n");
+}
+
 export function copyCheckSummary(c: CopyCheck): string {
   const parts: string[] = [];
   if (c.fixed) parts.push(`${c.fixed} texto(s) ajustado(s) para ficar igual à copy`);
-  if (c.removed.length) parts.push(`removido texto que não estava na copy: ${c.removed.map((t) => `“${t.slice(0, 40)}”`).join(", ")}`);
-  if (c.added.length) parts.push(`reposto texto da copy que faltava: ${c.added.map((t) => `“${t.slice(0, 40)}”`).join(", ")} — confira a posição`);
+  const missing = c.issues.flatMap((x) => x.missing), invented = c.issues.flatMap((x) => x.invented), ov = c.issues.reduce((n, x) => n + x.overlaps.length, 0);
+  if (missing.length) parts.push(`confira: faltou ${missing.map((t) => `“${t.slice(0, 40)}”`).join(", ")}`);
+  if (invented.length) parts.push(`texto fora da copy: ${invented.map((t) => `“${t.slice(0, 40)}”`).join(", ")}`);
+  if (ov) parts.push(`${ov} sobreposição(ões) de texto`);
+  const rep = c.issues.reduce((n, x) => n + x.repeated.length, 0);
+  if (rep) parts.push(`${rep} texto(s) repetido(s)`);
   return parts.join("; ");
 }

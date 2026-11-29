@@ -85,7 +85,7 @@ const B = "http://localhost:8090/harness.html";
     await page.getByRole("link", { name: "Abrir no Canva ↗" }).waitFor();
     const cv = await page.evaluate(async () => { const db = await window.claude.use("db"); return { c: (await db.doc("contents/cv").get()).data(), cl: (await db.doc("clients/c1").get()).data(), brief: window.__canvaBrief }; });
     if (cv.c.canva?.url !== "https://canva.link/teste" || cv.cl.canvaBrandKit?.id !== "kit1") throw new Error("canva: " + JSON.stringify(cv.c.canva) + JSON.stringify(cv.cl.canvaBrandKit));
-    if (cv.brief.brand_kit_id !== "kit1" || !cv.brief.brief.includes("“Título 2” | “Texto 2” | “Fale com a gente”") || cv.brief.format !== "Instagram Post (Portrait)") throw new Error("briefing do Canva: " + JSON.stringify(cv.brief));
+    if (cv.brief.brand_kit_id !== "kit1" || !cv.brief.brief.includes("“Título 2” | “Texto 2” — opcional: “Fale com a gente”") || cv.brief.format !== "Instagram Post (Portrait)") throw new Error("briefing do Canva: " + JSON.stringify(cv.brief));
     step("Criar no Canva: kit da marca salvo no cliente, texto exato por página, link de edição guardado no post");
     const un = await page.evaluate(() => ({ q: window.__unsplashQueries, d: window.__unsplashDownloads, u: window.__canvaUploads, b: window.__canvaBrief }));
     if (!un.q?.length || !un.d?.length || un.u?.length !== un.d.length || !un.b.references?.length || !un.u[0].url.startsWith("https://images.unsplash.com/")) throw new Error("unsplash → canva: " + JSON.stringify(un).slice(0, 400));

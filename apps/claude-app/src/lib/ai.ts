@@ -1,7 +1,7 @@
-import { artTextSpec, artTextsFor, copyCheckSummary, enforceCopy, type CopyCheck } from "./design-copy";
+import { artTextSpec, artTextsFor, checkCopy, copyCheckSummary, issuesText, type CopyCheck } from "./design-copy";
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
-import { designToPng, fontCatalogText, loadImage, sanitizeDesign, SIZES, type Design, type FontCatalog } from "./design";
+import { designToPng, fontCatalogText, loadImage, sanitizeDesign, SIZES, visibleBox, type Design, type FontCatalog } from "./design";
 import { ICONS } from "./icons";
 import { checkDesign, toneLabel, tonesFor } from "./design-quality";
 import type { Client, ClientFile, Content, ContentBody, Copy, Format, Funnel, PlanEvent, Preference, Reference, Skill, SkillVersion, Strategy } from "./model";
@@ -444,9 +444,14 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
   // Prioridade na lista: logos, fotos com descrição (o Claude sabe o que tem nelas), depois o resto
   const rank = (f: ClientFile) => (f.kind === "LOGO" ? 0 : f.kind === "IMAGE" && f.aiDescription ? 1 : f.kind === "IMAGE" ? 3 : 2);
   const ordered = [...files].sort((a, b) => rank(a) - rank(b));
+  // Logos com margem transparente: informa a proporção da parte visível (é ela que ocupa a caixa)
+  const visible = new Map<string, string>();
+  for (const f of ordered.filter((x) => x.kind === "LOGO").slice(0, 6)) {
+    try { const img = await loadImage(f.url); const b = visibleBox(img); if (b.w < img.width || b.h < img.height) visible.set(f.id, `parte visível ${Math.round(b.w)}×${Math.round(b.h)} (proporção ${(b.w / b.h).toFixed(2)}:1)`); } catch { /* sem medida */ }
+  }
   const fileList = [...ordered.filter((f) => f.kind === "LOGO").slice(0, 6), ...ordered.filter((f) => f.kind !== "LOGO")].slice(0, 40).map((f) => {
     const tone = toneLabel(tones.get(f.id) ?? { lum: 0.5, transparent: false, known: false });
-    return `- ${f.id} · ${f.kind} · ${f.title}${f.width ? ` · ${f.width}×${f.height}` : ""}${tone ? ` · ${tone}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`;
+    return `- ${f.id} · ${f.kind} · ${f.title}${visible.get(f.id) ? ` · ${visible.get(f.id)}` : f.width ? ` · ${f.width}×${f.height}` : ""}${tone ? ` · ${tone}` : ""}${f.aiDescription ? ` · ${f.aiDescription}` : ""}${f.tags?.length ? ` · ${f.tags.join(", ")}` : ""}`;
   }).join("\n");
 
   // O Claude vê as referências visuais e os logos (dentro do limite de imagens desta visualização)
@@ -497,6 +502,7 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     `Contraste de peso e tamanho entre os níveis, entrelinha justa nos títulos (1.0–1.1) e mais aberta no texto (1.3–1.4), alinhamento consistente; mantenha a mesma escala tipográfica em todas as peças. ` +
     `\nTEXTO DA ARTE (regra mais importante): use EXATAMENTE os textos listados em "Texto obrigatório por peça", palavra por palavra, na peça indicada — não reescreva, não resuma, não traduza, não acrescente frases, selos, números ou slogans que não estejam lá (exceção: nome/@ do cliente junto do logo). Se um texto for longo, quebre em linhas ou em duas camadas, sem mudar as palavras. ` +
     `\nBRIEFING: a composição e as imagens devem comunicar o gancho, a mensagem central e a abordagem do briefing; siga a indicação visual de cada slide ("visual") quando houver. ` +
+    `\nNUNCA crie retângulos ou caixas no lugar de fotos que não existem ("foto a enviar", "placeholder"): use só fotos listadas; sem foto adequada, resolva com tipografia, grafismos da marca, formas e ícones. Linhas finas são permitidas (h ou w de 1–4px) para fios, grades e colchetes. Nenhum texto pode sobrepor outro texto. ` +
     `\nNÃO coloque a legenda na arte; use imagens e logos do banco apenas pelos ids listados (nunca invente ids); se não houver imagem adequada, resolva com formas, degradês e tipografia. ` +
     `As camadas são desenhadas na ordem (a primeira fica no fundo). Coordenadas em px a partir do canto superior esquerdo; a caixa do texto (w,h) deve comportar o texto no tamanho escolhido.` +
     `\n\n${ART_DIRECTION}` +
@@ -514,12 +520,13 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
     tierFor(skills, slugs, "complex"), blobs.map((x) => x.b))) as { designs?: Partial<Design>[] };
   const raw = Array.isArray(r?.designs) ? r.designs : [];
   if (!raw.length) throw new Error("O Claude não devolveu nenhuma peça. Tente de novo.");
-  let copyCheck: CopyCheck = { fixed: 0, removed: [], added: [] };
+  let copyCheck: CopyCheck = { fixed: 0, issues: [] };
   const polish = (list: Partial<Design>[]) => {
-    // Primeiro o texto exato da copy, depois a checagem de qualidade (contraste, margens) já com o texto final
-    const r = enforceCopy(list.slice(0, pieces).map((d, i) => sanitizeDesign(d, c.format, brand, files, i, fonts)), spec, extras); copyCheck = r.check;
-    return r.designs.map((d) => checkDesign(d, { files, tones, brand, fonts, fix: true }).design);
+    // Checagem de qualidade (contraste, margens) e conferência do texto — sem desmontar o layout
+    const ds = list.slice(0, pieces).map((d, i) => checkDesign(sanitizeDesign(d, c.format, brand, files, i, fonts), { files, tones, brand, fonts, fix: true }).design);
+    const r = checkCopy(ds, spec, extras); copyCheck = r.check; return r.designs;
   };
+  let reviewOut: { score: number; summary: string } | null = null;
   let designs = polish(raw);
 
   // Revisão com a arte renderizada: o diretor de arte vê o resultado e corrige
@@ -536,22 +543,29 @@ export async function generateDesign(sample: SampleFn, skills: Skill[], knowledg
           (concept ? `\n\n## Conceito aprovado\n${JSON.stringify(concept)}` : "") +
           `\nDevolva o design CORRIGIDO (mesmo número de peças, mesmos ids de arquivos, mesmas fontes da marca) — refaça o que for preciso para ficar em nível de agência premium. NÃO altere as palavras dos textos: eles são a copy aprovada (abaixo); só mude posição, tamanho, peso, cor e quebra de linha.` +
           `\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}` +
+          (copyCheck.issues.length ? `\n\n## Problemas de texto detectados (corrija junto)\n${issuesText(copyCheck.issues)}` : "") +
           `\n\n${ART_DIRECTION}\n\n## Identidade visual\n${clientContext(knowledge, { history: false, references: false }).split("## Identidade visual")[1]?.split("##")[0] ?? ""}` +
           `\n\n## Tipografia da marca\n${fontCatalogText(fonts)}\n\n## Arquivos visuais\n${fileList || "(nenhum)"}` +
           `\n\n## Design atual (JSON)\n${JSON.stringify(designs).slice(0, 60000)}` +
           `\n\nResponda só com JSON: {"score": number (0-10, antes da correção), "summary": string (o que corrigiu, curto), "designs": [{"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}]}`,
           { modelTier: "complex", images: renders })) as { score?: number; summary?: string; designs?: Partial<Design>[] };
         if (Array.isArray(rv?.designs) && rv.designs.length) designs = polish(rv.designs.length >= designs.length ? rv.designs : [...rv.designs, ...designs.slice(rv.designs.length)]);
-        const note = copyCheckSummary(copyCheck);
-        return { designs, concept, review: { score: Number(rv?.score) || 0, summary: [String(rv?.summary ?? ""), note && `Texto: ${note}`].filter(Boolean).join(" · ") } };
+        reviewOut = { score: Number(rv?.score) || 0, summary: String(rv?.summary ?? "") };
       } catch (e) {
         if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
         // revisão falhou: fica com a primeira versão (já checada)
       }
     }
   }
+  // Correção pontual: se ainda falta texto, há texto inventado, repetido ou sobreposto, o designer corrige só isso
+  if (copyCheck.issues.length) {
+    onStep?.("Designer corrigindo os textos…");
+    const fixed = await runTextCorrection(sample, skills, fonts, spec, designs, copyCheck);
+    if (fixed && fixed.length >= designs.length) designs = polish(fixed);
+  }
   const note = copyCheckSummary(copyCheck);
-  return { designs, concept, ...(note ? { review: { score: 0, summary: `Texto: ${note}` } } : {}) };
+  const summary = [reviewOut?.summary, note && `Texto: ${note}`].filter(Boolean).join(" · ");
+  return { designs, concept, ...(summary ? { review: { score: reviewOut?.score ?? 0, summary } } : {}) };
 }
 
 /** Refaz UMA peça usando a foto escolhida pela equipe: o Claude vê a foto e ajusta a composição ao redor dela. */
@@ -620,3 +634,38 @@ export function emptyBody(): ContentBody {
 }
 
 export { FORMATS };
+
+/** Pede ao designer para corrigir SÓ os problemas de texto (falta, inventado, repetido, sobreposto), sem mexer no resto. */
+async function runTextCorrection(sample: SampleFn, skills: Skill[], fonts: FontCatalog, spec: ReturnType<typeof artTextsFor>, designs: Design[], check: CopyCheck): Promise<Partial<Design>[] | null> {
+  try {
+    const fx = (await sample.json(
+      `${GENERAL_RULES}\n\n${skillsText(skills, ["graphic-designer"])}\n\nCorrija SOMENTE os problemas listados neste design, mantendo todo o resto idêntico (fundo, formas, fotos, logo, cores, fontes, estilo e posição das demais camadas). ` +
+      `Texto que falta entra com as mesmas palavras, numa camada própria que respeite a hierarquia (fonte, peso e tamanho coerentes com o nível do texto) e sem sobrepor nada; texto inventado sai ou é trocado pelo aprovado; texto repetido: fica uma só versão; textos sobrepostos são reposicionados ou redimensionados (a caixa precisa comportar o texto).` +
+      `\n\n## Problemas\n${issuesText(check.issues)}\n\n## Texto obrigatório por peça\n${artTextSpec(spec)}\n\n## Tipografia da marca\n${fontCatalogText(fonts)}` +
+      `\n\n## Design (JSON)\n${JSON.stringify(designs).slice(0, 60000)}` +
+      `\n\nResponda só com JSON: {"designs": [{"name": string, "background": "#RRGGBB", "layers": [${LAYER_SHAPE}]}]}`,
+      { modelTier: "default" })) as { designs?: Partial<Design>[] };
+    return Array.isArray(fx?.designs) ? fx.designs : null;
+  } catch (e) {
+    if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
+    return null;
+  }
+}
+
+/** Confere os textos de um design já existente (estúdio): o que falta, inventado, repetido ou sobreposto. */
+export function designTextIssues(c: Content, copy: Copy, designs: Design[], clientName: string): CopyCheck {
+  return checkCopy(designs, artTextsFor(c.format, copy, designs.length), [clientName]).check;
+}
+
+/** Corrige os textos de um design existente com o designer (mantém o resto). */
+export async function fixDesignTexts(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, designs: Design[]): Promise<{ designs: Design[]; remaining: string }> {
+  const files = designFiles(knowledge.files), brand = knowledge.client.brand ?? {}, tones = await tonesFor(files);
+  const spec = artTextsFor(c.format, copy, designs.length), extras = [knowledge.client.name];
+  const first = checkCopy(designs, spec, extras).check;
+  if (!first.issues.length) return { designs, remaining: "" };
+  const fixed = await runTextCorrection(sample, skills, fonts, spec, designs, first);
+  if (!fixed || fixed.length < designs.length) throw new Error("O Claude não devolveu a correção. Tente de novo.");
+  const ds = fixed.slice(0, designs.length).map((d, i) => checkDesign(sanitizeDesign(d, c.format, brand, files, i, fonts), { files, tones, brand, fonts, fix: true }).design);
+  const after = checkCopy(ds, spec, extras);
+  return { designs: after.designs, remaining: copyCheckSummary(after.check) };
+}
