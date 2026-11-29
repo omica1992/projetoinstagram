@@ -314,6 +314,24 @@ export async function reviewContent(sample: SampleFn, skills: Skill[], knowledge
     "quick");
 }
 
+/** Aplica só as correções escolhidas (e editadas) pela equipe a partir da revisão; o resto da copy não muda. */
+export async function applyReviewFixes(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fixes: { field: string; problem: string; fix: string }[]): Promise<Copy> {
+  const r = await askJson<Partial<Copy>>(sample,
+    `${GENERAL_RULES}\n\n${skillsText(skills, ["copywriter", "content-reviewer"])}\n\n${clientContext(knowledge)}\n\n## Tarefa\n` +
+    `Aplique SOMENTE as correções abaixo, aprovadas pela equipe, na copy deste post (${c.format}). Siga a orientação de cada correção como está escrita (a equipe pode ter editado). ` +
+    `Não mude nenhum outro trecho: campos e frases que as correções não tocam ficam idênticos. Mantenha o tom da marca e as palavras proibidas fora.` +
+    `\n\n## Correções aprovadas\n${fixes.map((x, i) => `${i + 1}. [${x.field}] ${x.problem} → ${x.fix}`).join("\n")}` +
+    `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body })}` +
+    `\n\n## Copy atual (JSON)\n${JSON.stringify(copy)}` +
+    `\n\nResponda só com o JSON COMPLETO da copy corrigida, com as mesmas chaves da copy atual.`,
+    "default");
+  if (!r || typeof r !== "object") throw new Error("O Claude não devolveu a copy corrigida.");
+  // Só aceita chaves que já existiam (evita perder campos ou inventar estrutura)
+  const next: Copy = { ...copy };
+  for (const k of Object.keys(copy) as (keyof Copy)[]) if (r[k] !== undefined && r[k] !== null) (next as Record<string, unknown>)[k] = r[k];
+  return next;
+}
+
 // ─────────────────────────── Manual da marca ───────────────────────────
 
 export interface ExtractedBrand {

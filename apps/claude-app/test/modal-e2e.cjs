@@ -103,6 +103,24 @@ const B = "http://localhost:8090/harness.html";
     if (!lote.every((x) => x.canva?.url && x.status === "DESIGN")) throw new Error("lote Canva: " + JSON.stringify(lote.map((x) => [x.status, x.canva])));
     step("ação em lote “Gerar designs com Canva” (kit do cliente, fotos do Unsplash) e cards vão para Design");
 
+    // Revisão do Claude: escolher e editar as correções e aprovar
+    await page.evaluate(async () => { const db = await window.claude.use("db"); await db.doc("clients/c1").set({ name: "Beleg", status: "ACTIVE", profile: {}, brand: {}, createdAt: "2026-01-01" }); await db.doc("contents/rv").set({ clientId: "c1", status: "VALIDATION", title: "Post revisão", date: "2026-12-03", format: "FEED", body: {}, copy: { headline: "Título", caption: "Legenda com palavra proibida", cta: "Saiba mais" }, createdAt: "2026-11-01" }); });
+    await page.evaluate(() => (location.hash = "producao-rv"));
+    await page.getByRole("dialog", { name: "Post revisão" }).waitFor();
+    await page.click(".actionbar button:has-text('Revisar com Claude')");
+    await page.locator(".review-fixes").waitFor();
+    await page.locator(".review-fix").nth(1).locator("input[type=checkbox]").uncheck();
+    await page.fill("textarea[aria-label='Correção 1']", "Trocar a palavra proibida por 'investimento'");
+    await page.click("button:has-text('Aprovar e aplicar 1 correção(ões)')");
+    await page.getByText(/1 correção\(ões\) aplicada\(s\)/).waitFor();
+    const rv = await page.evaluate(async () => { const db = await window.claude.use("db"); return { c: (await db.doc("contents/rv").get()).data(), p: window.__fixCopyPrompt }; });
+    if (rv.c.copy.caption !== "Legenda corrigida pela revisão" || rv.c.copy.cta !== "Saiba mais") throw new Error("correção: " + JSON.stringify(rv.c.copy));
+    if (!rv.p.includes("Trocar a palavra proibida por 'investimento'") || rv.p.includes("Deixar mais direto")) throw new Error("só a correção escolhida e editada deveria ir ao Claude");
+    if (rv.c.review.issues.length !== 1 || rv.c.review.issues[0].field !== "cta") throw new Error("lista da revisão: " + JSON.stringify(rv.c.review.issues));
+    step("revisão: escolher, editar e aprovar correções; o Claude aplica só essas e a copy vira nova versão");
+    await page.click("button[aria-label='Fechar']");
+    await page.evaluate(() => (location.hash = "producao"));
+    await page.waitForTimeout(200);
     if (errors.length) throw new Error(errors.join("\n"));
     step("sem erros de JavaScript");
   } catch (e) { console.log("✗", e.message); process.exitCode = 1; }

@@ -1,7 +1,7 @@
 import { FORMAT_LABELS, FUNNEL_LABELS } from "@mibia/core/planning-base";
 import { KANBAN_COLUMNS, statusAfterEdit, validateMove, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
-import { generateCopy, generateDesign, reviewContent } from "../lib/ai";
+import { applyReviewFixes, generateCopy, generateDesign, reviewContent } from "../lib/ai";
 import { loadBrandFonts, type FontCatalog } from "../lib/design";
 import { audit, clean, newId, now } from "../lib/data";
 import { loadKnowledge } from "../lib/knowledge";
@@ -555,7 +555,7 @@ function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, k
               {c.review ? (
                 <div className="stack-sm small">
                   <p><strong>{c.review.score}/10</strong> {c.review.approved ? <Badge tone="good">sem bloqueios</Badge> : <Badge tone="bad">com bloqueios</Badge>}</p>
-                  <ul className="list">{c.review.issues.map((i, n) => <li key={n} className={i.severity === "blocking" ? "text-bad" : ""}><strong>{i.field}:</strong> {i.problem} → {i.fix}</li>)}</ul>
+                  {c.review.issues.length === 0 ? <p className="muted">Nada a corrigir.</p> : <ReviewFixes key={c.review.at} content={c} copy={copy} knowledgeFor={knowledgeFor} onApplied={(next, n) => onSaveCopy(c, next, "AI", `Revisão: ${n} correção(ões) aprovada(s) aplicada(s)`)} />}
                 </div>
               ) : <p className="small muted">Peça uma revisão de marca, tom e palavras proibidas antes de validar.</p>}
             </Card>
@@ -730,5 +730,45 @@ function ArtPreview({ content: c, onOpen }: { content: Content; onOpen: () => vo
     <Card title={`Arte${(c.designs?.length ?? 0) > 1 ? ` · ${c.designs!.length} peças` : ""}`} actions={<Button small onClick={onOpen}>Abrir design</Button>}>
       <DesignStrip designs={c.designs ?? []} files={designFiles(k.files)} selected={-1} large onPick={() => onOpen()} redraw={ready} />
     </Card>
+  );
+}
+
+/**
+ * Correções sugeridas pela revisão: a equipe escolhe quais aplicar, pode reescrever cada orientação
+ * e aprova; o Claude mexe só nesses pontos e a copy vira uma nova versão.
+ */
+function ReviewFixes({ content: c, copy, knowledgeFor, onApplied }: { content: Content; copy: Copy; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>; onApplied: (next: Copy, n: number) => Promise<void> }) {
+  const { p, skills } = useApp();
+  const issues = c.review?.issues ?? [];
+  const [on, setOn] = useState<boolean[]>(() => issues.map(() => true));
+  const [fix, setFix] = useState<string[]>(() => issues.map((i) => i.fix));
+  const [busy, setBusy] = useState(false);
+  const chosen = issues.map((i, n) => ({ ...i, fix: fix[n] })).filter((_, n) => on[n] && fix[n]?.trim());
+  async function apply() {
+    if (!chosen.length) return toast.err("Marque ao menos uma correção.");
+    setBusy(true);
+    try {
+      const k = await knowledgeFor(c.clientId);
+      const next = await applyReviewFixes(p.sample!, skills.data, k, c, copy, chosen);
+      await onApplied(clean(next), chosen.length);
+      // A revisão guarda o que já foi aplicado (sai da lista)
+      const rest = issues.filter((_, n) => !(on[n] && fix[n]?.trim()));
+      await p.db!.doc(`contents/${c.id}`).update(clean({ review: { ...c.review!, issues: rest, approved: !rest.some((x) => x.severity === "blocking"), appliedAt: now() } }));
+      toast.ok(`${chosen.length} correção(ões) aplicada(s). Confira o texto (o anterior fica no Histórico).`);
+    } catch (e) { toast.err((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : dbErrorMessage(e)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="stack-sm review-fixes">
+      <p className="tiny muted">Marque o que quer corrigir e ajuste a orientação se quiser. O Claude muda só esses pontos.</p>
+      {issues.map((i, n) => (
+        <div key={n} className={cx("review-fix", !on[n] && "review-fix-off", i.severity === "blocking" && "review-fix-block")}>
+          <label className="row review-fix-head"><input type="checkbox" checked={on[n]} onChange={(e) => setOn(on.map((v, j) => (j === n ? e.target.checked : v)))} />
+            <span><strong>{i.field}</strong>{i.severity === "blocking" && <> <Badge tone="bad">bloqueio</Badge></>} — {i.problem}</span></label>
+          <textarea className="input" rows={2} aria-label={`Correção ${n + 1}`} value={fix[n]} disabled={!on[n]} onChange={(e) => setFix(fix.map((v, j) => (j === n ? e.target.value : v)))} />
+        </div>
+      ))}
+      <div className="row"><Button small variant="primary" busy={busy} disabled={busy || !chosen.length} onClick={apply}>Aprovar e aplicar {chosen.length} correção(ões)</Button></div>
+    </div>
   );
 }
