@@ -1,3 +1,4 @@
+import { generateHtmlDesign } from "./ai-html";
 import { artTextSpec, artTextsFor, checkCopy, copyCheckSummary, issuesText, type CopyCheck } from "./design-copy";
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
@@ -94,10 +95,10 @@ export function clientContext(k: ClientKnowledge, opts: { history?: boolean; ref
   return parts.filter(Boolean).join("\n").slice(0, 120_000);
 }
 
-function skillsText(skills: Skill[], slugs: string[]) {
+export function skillsText(skills: Skill[], slugs: string[]) {
   return slugs.map((s) => skills.find((x) => x.slug === s && x.active)).filter(Boolean).map((s) => renderSkill(s!)).filter(Boolean).join("\n\n");
 }
-function tierFor(skills: Skill[], slugs: string[], fallback: Tier = "default"): Tier {
+export function tierFor(skills: Skill[], slugs: string[], fallback: Tier = "default"): Tier {
   const v = skills.find((x) => x.slug === slugs[0] && x.active);
   const av = v && activeVersion(v);
   return av ? TIER_BY_SKILL[av.modelTier] : fallback;
@@ -379,7 +380,7 @@ export function designFiles(files: ClientFile[]) {
 }
 
 /** Imagem pequena (JPEG/PNG) para o Claude ver — referências, logos e a própria arte renderizada. */
-async function smallImage(url: string, maxSide = 768): Promise<Blob | null> {
+export async function smallImage(url: string, maxSide = 768): Promise<Blob | null> {
   try {
     const img = await loadImage(url);
     const k = Math.min(1, maxSide / Math.max(img.width, img.height));
@@ -434,7 +435,13 @@ export const DESIGN_STYLES = ["editorial e sofisticado", "minimalista com impact
 export interface DesignResult { designs: Design[]; review?: { score: number; summary: string }; concept?: DesignConcept | null }
 
 /** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, revisa vendo a arte renderizada e corrige. */
+/** Cria o design do post (motor HTML/CSS, com conceito, revisão renderizada e conferência do texto). */
 export async function generateDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, instruction = "", onStep?: (s: string) => void): Promise<DesignResult> {
+  return generateHtmlDesign(sample, skills, knowledge, c, copy, fonts, instruction, onStep);
+}
+
+/** Motor anterior (camadas em JSON) — mantido só como referência; designs antigos continuam editáveis no estúdio. */
+export async function generateLayerDesign(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy, fonts: FontCatalog, instruction = "", onStep?: (s: string) => void): Promise<DesignResult> {
   const size = SIZES[c.format];
   const pieces = c.format === "CAROUSEL" ? Math.max(1, Math.min(10, copy.slides?.length ?? 1)) : c.format === "STORIES" ? Math.max(1, Math.min(5, copy.stories?.length ?? 1)) : 1;
   const files = designFiles(knowledge.files);

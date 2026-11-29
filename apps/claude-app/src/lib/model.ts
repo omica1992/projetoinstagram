@@ -72,6 +72,8 @@ export interface Content {
   assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string } | null;
   archivedAt?: string | null; archivedFrom?: ContentStatus | null;
   designs?: Design[] | null; designAt?: string | null;
+  /** Comentários por imagem enviados ao Claude (pedido de ajuste e resultado) */
+  designNotes?: { id: string; at: string; by: string | null; piece: number | null; text: string; status: "running" | "done" | "error"; result?: string }[] | null;
   /** Conceito de direção de arte do último design (estilo, ideia) — usado para variar entre posts */
   designConcept?: { style: string; idea: string } | null;
   /** Design criado no Canva a partir deste post (link de edição) */

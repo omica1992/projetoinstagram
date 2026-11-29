@@ -60,6 +60,27 @@
       return { reply: "Feito.", operations: ids.length ? [{ action: "UPDATE", id: ids[0], changes: { format: "CAROUSEL", hook: "Gancho do chat" } }] : [] };
     }
     if (text.includes("Produza o conteúdo final")) return { headline: "Chamada do Claude", artText: "Texto", caption: "Legenda gerada", cta: "Encomende", hashtags: ["#pao"], slides: [{ title: "Capa", text: "Slide 1", visual: "foto" }, { title: "Dica", text: "Slide 2" }], script: { hook: "Olha isso", duration: 15, narration: "Oi, hoje eu te mostro como nasce o nosso pão.", scenes: [{ seconds: 3, narration: "Oi", visual: "close" }, { seconds: 12, narration: "Veja a massa", visual: "mãos sovando", onScreenText: "Fermentação natural" }], audio: "acústico", recordingTips: ["Luz natural"] }, stories: [{ text: "Tela 1", interaction: "enquete" }] };
+    // Motor HTML/CSS
+    if (text.includes("## Como escrever cada peça (HTML/CSS)")) {
+      const spec = (text.split("## Texto obrigatório por peça")[1] || "").split("\n## ")[0];
+      const lines = spec.split("\n").filter((l) => /^Peça \d+:/.test(l));
+      const textsOf = (n) => { const l = lines.find((x) => x.startsWith(`Peça ${n}:`)) || ""; return [...l.split(" — opcional")[0].matchAll(/“([^”]+)”/g)].map((m) => m[1]); };
+      const img = (text.match(/^- ([a-z0-9]+) · IMAGE/m) || [])[1];
+      const logo = (text.match(/^- ([a-z0-9]+) · LOGO/m) || [])[1];
+      const piece = (n) => `<div style="position:absolute;inset:0;background:radial-gradient(circle at 70% 30%,#3a7bd5,#0a1a4a 70%)"></div>` + (img ? `<img data-file="${img}" alt="foto" style="position:absolute;left:300px;top:500px;width:700px;height:760px;object-fit:cover;border-radius:40px;filter:drop-shadow(0 20px 30px rgba(0,0,0,.4))">` : "") +
+        textsOf(n).map((t, i) => `<h2 style="position:absolute;left:80px;top:${120 + i * 160}px;width:920px;margin:0;font-family:Lora;font-size:${i ? 44 : 88}px;font-weight:${i ? 400 : 700};color:#ffffff">${t}</h2>`).join("") +
+        (logo ? `<img data-file="${logo}" alt="logo" style="position:absolute;left:80px;top:1180px;width:200px;height:100px;object-fit:contain">` : "") + `<script>alert(1)</script>`;
+      if (text.includes("Você é o DIRETOR DE ARTE fazendo a revisão")) { window.__reviewPrompt = text; window.__reviewImages = window.__pendingImages; window.__reviews = (window.__reviews || 0) + 1; return { score: 6, summary: "Reforcei o contraste e a profundidade", pieces: [] }; }
+      if (text.includes("Aplique o pedido abaixo SOMENTE nas peças")) {
+        window.__adjustPrompt = text; window.__adjustImages = window.__pendingImages;
+        const idx = (text.match(/SOMENTE nas peças ([\d, ]+) do post/) || [])[1].split(",").map((x) => Number(x.trim()));
+        return { pieces: idx.map((n) => ({ index: n, html: piece(n) + `<div data-ajuste="1" style="position:absolute;left:80px;top:80px;width:200px;height:20px;background:#fad700"></div>` })) };
+      }
+      window.__designPrompt = text; window.__designImages = window.__pendingImages;
+      const range = text.match(/as peças (\d+) a (\d+)/);
+      const from = range ? Number(range[1]) : 1, to = range ? Number(range[2]) : 1;
+      return { pieces: Array.from({ length: to - from + 1 }, (_, i) => ({ name: `Slide ${from + i}`, html: piece(from + i) })) };
+    }
     if (text.includes("Corrija SOMENTE os problemas listados")) { window.__fixPrompt = text; return {}; }
     if (text.includes("Defina o CONCEITO de direção de arte")) { window.__conceptPrompt = text; return { style: "composição em camadas", idea: "Foto da equipe recortada saindo do grid", focal: "título", composition: "assimétrica", imagery: "img1 recortada", elements: ["ícones em órbita"], depth: "3 planos", typography: "palavra em destaque", slides: ["capa", "miolo"], avoid: ["template"] }; }
     if (text.includes("em CAMADAS editáveis") || text.includes("DIRETOR DE ARTE fazendo a revisão final")) {

@@ -3,6 +3,9 @@ import { statusAfterEdit, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
 import { adaptPieceWithPhoto, designFiles, designTextIssues, fixDesignTexts, generateDesign } from "../lib/ai";
 import { issuesText } from "../lib/design-copy";
+import { adjustHtmlDesign, htmlTextIssues } from "../lib/ai-html";
+import { HtmlInspector, HtmlStage, PieceComment, updateElement } from "./html-studio";
+import { BUNDLED_FONTS, tagElements } from "../lib/html-design";
 import type { ClientKnowledge } from "../lib/ai";
 import { audit, clean, now } from "../lib/data";
 import { drawDesign, designToPng, EXTRA_FONTS, iconImage, layerAt, loadBrandFonts, loadedWeights, loadGoogleFont, nearestWeight, SIZES, type Design, type DesignLayer, type FontCatalog } from "../lib/design";
@@ -46,7 +49,9 @@ export async function saveDesignToContent(p: ReturnType<typeof useApp>["p"], con
 export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: Content; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>; onClose: () => void }) {
   const { p, skills } = useApp();
   const [k, setK] = useState<ClientKnowledge | null>(null);
-  const [designs, setDesignsRaw] = useState<Design[]>(c.designs ?? []);
+  // Artes em HTML recebem ids de edição (data-eid) ao abrir, sem contar como alteração
+  const withIds = (ds: Design[] | null | undefined) => (ds ?? []).map((x) => (x.html && !x.html.includes("data-eid") ? { ...x, html: tagElements(x.html) } : x));
+  const [designs, setDesignsRaw] = useState<Design[]>(() => withIds(c.designs));
   // Desfazer/refazer: cada edição guarda o estado anterior (edições seguidas em menos de 0,7s — digitar, arrastar — contam como uma)
   const past = useRef<Design[][]>([]);
   const future = useRef<Design[][]>([]);
@@ -69,7 +74,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     setDesignsRaw(nxt); setHistTick((n) => n + 1);
   }
   function resetHistory() { past.current = []; future.current = []; lastPush.current = 0; setHistTick((n) => n + 1); }
-  const [saved, setSaved] = useState(JSON.stringify(c.designs ?? []));
+  const [saved, setSaved] = useState(() => JSON.stringify(withIds(c.designs)));
   const [idx, setIdx] = useState(0);
   const [sel, setSel] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -87,8 +92,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const generating = job?.status === "running";
   // Quando o design gerado em segundo plano chega, a tela aberta mostra a versão nova (se não houver edição pendente)
   useEffect(() => {
-    const incoming = JSON.stringify(c.designs ?? []);
-    if (incoming !== JSON.stringify(designs) && (JSON.stringify(designs) === saved || !designs.length)) { setDesignsRaw(c.designs ?? []); resetHistory(); setSaved(incoming); setIdx((i) => Math.min(i, Math.max(0, (c.designs?.length ?? 1) - 1))); setSel(null); }
+    const incoming = JSON.stringify(withIds(c.designs));
+    if (incoming !== JSON.stringify(designs) && (JSON.stringify(designs) === saved || !designs.length)) { setDesignsRaw(withIds(c.designs)); resetHistory(); setSaved(incoming); setIdx((i) => Math.min(i, Math.max(0, (c.designs?.length ?? 1) - 1))); setSel(null); }
   }, [c.designAt]);
   const [tones, setTones] = useState<Map<string, Tone>>(new Map());
   const [issues, setIssues] = useState<QualityIssue[]>([]);
@@ -108,6 +113,10 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   const files: ClientFile[] = k ? designFiles(k.files) : [];
   const d = designs[idx];
   const layer = d?.layers.find((l) => l.id === sel) ?? null;
+  // Arte em HTML/CSS (motor novo): seleção por elemento
+  const isHtml = Boolean(d?.html);
+  const [selEl, setSelEl] = useState<string | null>(null);
+  useEffect(() => setSelEl(null), [idx]);
   const dirty = JSON.stringify(designs) !== saved;
 
   useEffect(() => { if (canvas.current && d) void drawDesign(canvas.current, d, files, sel); }, [d, sel, fontsReady, files.length]);
@@ -118,8 +127,9 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
     return () => clearTimeout(t);
   }, [d, tones, fonts, fontsReady]);
   // Conferência dos textos com a copy aprovada (falta, fora da copy, repetido, sobreposto)
-  const textCheck = c.copy && designs.length && k ? designTextIssues(c, c.copy, designs, k.client.name) : null;
+  const textCheck = c.copy && designs.length && k && !designs.some((x) => x.html) ? designTextIssues(c, c.copy, designs, k.client.name) : null;
   const textIssues = textCheck?.issues ?? [];
+  const htmlIssues = c.copy && designs.some((x) => x.html) && k ? htmlTextIssues(c, c.copy, designs, k.client.name).issues : [];
   function fixTexts() {
     if (!k || !c.copy || !p.sample) return;
     const kn = k, copy = c.copy, current = designs;
@@ -172,6 +182,13 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   }
   function placePhoto(f: ClientFile) {
     if (!d) return;
+    if (d.html) {
+      const html = d.html;
+      if (picker === "layer" && selEl) setD({ ...d, html: updateElement(html, selEl, (x) => { x.setAttribute("data-file", f.id); x.removeAttribute("src"); }) });
+      else if (picker === "add") setD({ ...d, html: html + `<img data-file="${f.id}" alt="${(f.title ?? "").replace(/"/g, "")}" style="position:absolute;left:80px;top:80px;width:${d.width - 160}px;height:${Math.round((d.width - 160) * 0.75)}px;object-fit:cover;border-radius:24px;z-index:5">` });
+      else setD({ ...d, html: `<img data-file="${f.id}" alt="" style="position:absolute;left:0;top:0;width:${d.width}px;height:${d.height}px;object-fit:cover;z-index:0">` + html });
+      setPicker(null); return;
+    }
     if (picker === "layer" && layer?.type === "image") { setLayer({ fileId: f.id }); setPicker(null); return; }
     const id = "l" + Date.now().toString(36);
     const img: DesignLayer = picker === "add"
@@ -183,6 +200,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
   /** O Claude refaz o slide atual em torno da foto escolhida (tarefa em segundo plano). */
   async function adaptWithPhoto(f: ClientFile) {
     if (!d || !k || !p.sample) return;
+    if (d.html) { setPicker(null); return sendComment(`Use a foto ${f.id} (${f.aiDescription || f.title}) com protagonismo nesta imagem, ajustando a composição ao redor dela (enquadramento, véu/degradê para leitura, posição dos textos fora das áreas importantes da foto).`, false, [f]); }
     const pieceIdx = idx, piece = d, kn = k, text = instruction.trim();
     setPicker(null); setInstruction("");
     if (dirty) { try { await persist(designs, "Design editado", "HUMAN"); } catch (e) { return toast.err(dbErrorMessage(e)); } }
@@ -199,6 +217,32 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
         await saveDesignToContent(p, c.id, next, `Slide ${pieceIdx + 1} ajustado à foto escolhida`, "AI");
         return `Slide ${pieceIdx + 1} ajustado com a foto “${f.title}”.`;
       } catch (e) { throw new Error((e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e)); }
+    });
+  }
+  /** Comentário por imagem: o Claude ajusta só a peça atual (ou todas) e o pedido fica registrado no post. */
+  async function sendComment(text: string, all: boolean, extraFiles: ClientFile[] = []) {
+    if (!k || !c.copy || !p.sample) return;
+    if (dirty) { try { await persist(designs, "Design editado", "HUMAN"); } catch (e) { return toast.err(dbErrorMessage(e)); } }
+    const pieceIdx = idx, kn = extraFiles.length ? { ...k, files: [...extraFiles.filter((x) => !k.files.some((y) => y.id === x.id)), ...k.files] } : k, copy = c.copy;
+    const noteId = Date.now().toString(36);
+    const ref = p.db!.doc(`contents/${c.id}`);
+    const notes = () => ref.get().then((s) => ((s.data() as unknown as Content)?.designNotes ?? []));
+    await ref.update(clean({ designNotes: [...(await notes()), { id: noteId, at: now(), by: p.userId, piece: all ? null : pieceIdx, text, status: "running" }].slice(-60) })).catch(() => {});
+    const mark = async (status: "done" | "error", result: string) => { await ref.update(clean({ designNotes: (await notes()).map((n) => (n.id === noteId ? { ...n, status, result } : n)) })).catch(() => {}); };
+    void runJob({ label: `Ajuste ${all ? "do post" : `da imagem ${pieceIdx + 1}`}: ${c.title}`, kind: "design-adjust", target: c.id, href: `producao-${c.id}` }, async (step) => {
+      try {
+        const cur = ((await ref.get()).data() as unknown as Content).designs ?? designs;
+        const indices = all ? cur.map((_, i) => i) : [pieceIdx];
+        const r = await adjustHtmlDesign(p.sample!, skills.data, kn, c, copy, fonts, cur, indices, text, step);
+        step("Salvando…");
+        await saveDesignToContent(p, c.id, r.designs, `Ajuste: ${text.slice(0, 80)}`, "AI");
+        await mark("done", r.textNote);
+        return `${all ? "post ajustado" : `imagem ${pieceIdx + 1} ajustada`}${r.textNote ? ` · confira: ${r.textNote}` : ""}`;
+      } catch (e) {
+        const msg = (e as { code?: string })?.code ? sampleErrorMessage(e) : e instanceof Error ? e.message : sampleErrorMessage(e);
+        await mark("error", msg);
+        throw new Error(msg);
+      }
     });
   }
   async function chooseFont(family: string) {
@@ -377,9 +421,15 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                     <DesignStrip designs={designs} files={files} selected={idx} onPick={(i) => { setIdx(i); setSel(null); }} redraw={fontsReady} />
                   </>
                 )}
+                {isHtml && d ? (
+                  <>
+                    <HtmlStage design={d} files={files} selected={selEl} onSelect={setSelEl} onChange={(html) => setD({ ...d, html })} readOnly={ro} />
+                    {!ro && p.sample && c.copy && <PieceComment index={idx} total={designs.length} history={c.designNotes ?? []} busy={jobsNow.some((j) => j.status === "running" && j.kind === "design-adjust" && j.target === c.id)} disabled={generating} onSend={(t, all) => void sendComment(t, all)} />}
+                  </>
+                ) : <>
                 <canvas ref={canvas} className="design-canvas" aria-label={`Prévia: ${d?.name}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}
                   onDoubleClick={() => { if (ro || !layer) return; if (layer.type === "image") setPicker("layer"); else if (layer.type === "icon") setPicker("icon"); else if (layer.type === "text") document.getElementById("ly-text")?.focus(); }} />
-                {!ro && layer && (
+                {!isHtml && !ro && layer && (
                   // Troca rápida do elemento selecionado (sem refazer a peça inteira)
                   <div className="layer-quick" role="toolbar" aria-label="Elemento selecionado">
                     <span className="small"><strong>{layer.type === "text" ? "Texto" : layer.type === "image" ? "Foto" : layer.type === "icon" ? "Ícone" : "Forma"}</strong> selecionado{layer.type === "text" && layer.text ? `: “${layer.text.slice(0, 40)}${layer.text.length > 40 ? "…" : ""}”` : ""}</span>
@@ -396,6 +446,7 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                     <span className="tiny muted">Dica: dois cliques no elemento também trocam.</span>
                   </div>
                 )}
+                </>}
                 <div className="row wrap">
                   {!ro && <Button variant="ghost" disabled={!past.current.length} onClick={undo} title="Desfazer (Ctrl+Z)">↶ Desfazer</Button>}
                   {!ro && <Button variant="ghost" disabled={!future.current.length} onClick={redo} title="Refazer (Ctrl+Shift+Z)">↷ Refazer</Button>}
@@ -413,6 +464,23 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                 </div>
               </div>
               <div className="side stack">
+                {isHtml ? (
+                  <>
+                    <Card title="Textos x copy aprovada">
+                      {htmlIssues.length === 0 ? <p className="small text-good">✓ Textos conferem com a copy.</p> : (
+                        <div className="text-issues">
+                          <pre className="tiny">{issuesText(htmlIssues)}</pre>
+                          {!ro && p.sample && <Button small variant="primary" onClick={() => void sendComment(`Corrija SOMENTE estes problemas de texto, mantendo o resto:\n${issuesText(htmlIssues)}`, true)}>Claude corrige os textos</Button>}
+                        </div>
+                      )}
+                    </Card>
+                    <Card title="Elemento selecionado" sub={selEl ? undefined : "Clique num elemento da arte para editar. Dois cliques num texto editam direto na arte; arraste para mover."}>
+                      {selEl && d ? <HtmlInspector design={d} eid={selEl} fonts={[...fonts.map((f) => f.family), ...Object.keys(BUNDLED_FONTS).filter((x) => !fonts.some((f) => f.family === x))]} brandColors={colors} onChange={(html) => setD({ ...d, html })} onPickPhoto={() => setPicker("layer")} onSelect={setSelEl} readOnly={ro} />
+                        : !ro && <div className="row wrap"><Button small onClick={() => setPicker("add")}>+ Foto</Button></div>}
+                    </Card>
+                  </>
+                ) : (
+                  <>
                 <Card title="Checagem de qualidade" actions={!ro && issues.some((i) => i.fixable) && <Button small variant="primary" onClick={() => autoFix(designs.length === 1)}>Corrigir{designs.length > 1 ? " esta peça" : ""}</Button>}>
                   {issues.length === 0 ? <p className={cx("small", textIssues.length ? "muted" : "text-good")}>{textIssues.length ? "Contraste e margens ok." : "✓ Contraste, margens e textos ok."}</p> : (
                     <ul className="plain-list small quality-list">
@@ -526,6 +594,8 @@ export function DesignStudio({ content: c, knowledgeFor, onClose }: { content: C
                   </Card>
                 )}
                 {dirty && <Notice>Há alterações não salvas.</Notice>}
+                  </>
+                )}
               </div>
             </div>
           )}

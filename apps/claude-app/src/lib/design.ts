@@ -1,3 +1,4 @@
+import { htmlImage, sanitizeHtml, tagElements } from "./html-design";
 import type { Brand, ClientFile, Format } from "./model";
 import { metaFromName, readFontMeta, WEIGHT_NAMES, type FontMeta } from "./fonts";
 import { ICONS } from "./icons";
@@ -25,7 +26,11 @@ export interface DesignLayer {
   // ícone (biblioteca Lucide): nome, cor do traço e espessura
   icon?: string; strokeWidth?: number;
 }
-export interface Design { id: string; name: string; width: number; height: number; background: string; layers: DesignLayer[] }
+export interface Design {
+  id: string; name: string; width: number; height: number; background: string; layers: DesignLayer[];
+  /** Arte em HTML/CSS (motor novo): quando existe, é ela que vale; `layers` fica vazio. */
+  html?: string;
+}
 
 export const SIZES: Record<Format, { width: number; height: number; label: string }> = {
   FEED: { width: 1080, height: 1350, label: "Feed 1080×1350" },
@@ -41,6 +46,9 @@ const clamp = (n: unknown, lo: number, hi: number, d: number) => (typeof n === "
 /** Corrige o que vier fora do lugar: tamanho do formato, cores em HEX, só imagens que existem, camadas dentro da peça. */
 export function sanitizeDesign(raw: Partial<Design>, format: Format, brand: Brand, files: ClientFile[], idx: number, fonts: FontCatalog = []): Design {
   const { width, height } = SIZES[format];
+  if (typeof raw.html === "string" && raw.html.trim()) {
+    return { id: typeof raw.id === "string" && raw.id ? raw.id : `d${idx}`, name: String(raw.name ?? `Peça ${idx + 1}`).slice(0, 80), width, height, background: typeof raw.background === "string" && HEX.test(raw.background) ? raw.background.toUpperCase() : "#FFFFFF", layers: [], html: tagElements(sanitizeHtml(raw.html)) };
+  }
   const fileIds = new Set(files.map((f) => f.id));
   const fallbackColor = brand.colors?.find((c) => c.role === "primary")?.hex ?? "#222222";
   const color = (c: unknown, d: string) => (typeof c === "string" && HEX.test(c) ? c.toUpperCase() : d);
@@ -262,6 +270,15 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
 }
 
 export async function drawDesign(canvas: HTMLCanvasElement, d: Design, files: ClientFile[], selectedId?: string | null) {
+  if (d.html) {
+    // Arte em HTML/CSS: desenhada pelo navegador (fontes e imagens embutidas)
+    try {
+      const img = await htmlImage({ html: d.html, width: d.width, height: d.height }, files);
+      canvas.width = d.width; canvas.height = d.height;
+      canvas.getContext("2d")!.drawImage(img, 0, 0, d.width, d.height);
+    } catch { canvas.width = d.width; canvas.height = d.height; const g = canvas.getContext("2d")!; g.fillStyle = d.background; g.fillRect(0, 0, d.width, d.height); }
+    return;
+  }
   canvas.width = d.width;
   canvas.height = d.height;
   const ctx = canvas.getContext("2d")!;
