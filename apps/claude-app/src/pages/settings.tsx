@@ -1,3 +1,5 @@
+import { useDoc } from "../lib/data";
+import type { AgencyLesson } from "../lib/audit";
 import { useApp } from "../app";
 import { useCollection } from "../lib/data";
 import type { AuditEntry } from "../lib/model";
@@ -23,6 +25,7 @@ export function SettingsPage() {
   return (
     <div className="stack">
       <TitleFontCard />
+      <AgencyMemoryCard />
       <div className="page-head"><div><h1>Equipe e registros</h1><p className="muted">Quem pode fazer o quê, e tudo o que foi feito na plataforma.</p></div></div>
       <div className="grid-2">
         <Card title="Níveis de acesso" sub="Definidos no botão Compartilhar desta página, no claude.ai">
@@ -98,6 +101,33 @@ function TitleFontCard() {
           </div>
         )}
       </div>
+    </Card>
+  );
+}
+
+/** Memória da agência: regras gerais que as auditorias registraram (valem para todos os clientes). */
+function AgencyMemoryCard() {
+  const { p } = useApp();
+  const mem = useDoc<{ lessons?: AgencyLesson[] }>(p.db, "settings/memory");
+  const list = [...(mem.data?.lessons ?? [])].sort((a, b) => Number(b.active) - Number(a.active) || b.weight - a.weight);
+  async function toggle(id: string) {
+    const next = (mem.data?.lessons ?? []).map((x) => (x.id === id ? { ...x, active: !x.active } : x));
+    try { await p.db!.doc("settings/memory").set({ lessons: next }); } catch (e) { toast.err(dbErrorMessage(e)); }
+  }
+  return (
+    <Card title="Memória da agência" sub="Lições que as auditorias de texto e arte registraram para não repetir erros. Valem para todos os clientes; as específicas de cada cliente ficam em Clientes › Aprendizados.">
+      {list.length === 0 ? <p className="small muted">Ainda sem lições. Elas aparecem conforme o Claude cria e audita conteúdos.</p> : (
+        <ul className="plain-list small memory-list">
+          {list.map((x) => (
+            <li key={x.id} className={x.active ? "" : "pref-off"}>
+              <span className="badge">{x.area === "copy" ? "texto" : "arte"}</span>
+              <span className="grow">{x.text}</span>
+              <span className="tiny muted">{x.weight > 1 ? `×${x.weight}` : ""}</span>
+              {p.canWrite && <button className="link small" onClick={() => void toggle(x.id)}>{x.active ? "Desativar" : "Reativar"}</button>}
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }

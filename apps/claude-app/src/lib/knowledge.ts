@@ -20,10 +20,11 @@ export function useKnowledge(clientId: string | null): { knowledge: ClientKnowle
 /** Leitura pontual (sem assinatura) do contexto completo de um cliente — usada em ações e lotes. */
 export async function loadKnowledge(db: NonNullable<import("./platform").Platform["db"]>, client: import("./model").Client, allContents: import("./model").Content[]): Promise<ClientKnowledge> {
   const base = `clients/${client.id}`;
-  const [files, references, preferences] = await Promise.all([
+  const [files, references, preferences, memory] = await Promise.all([
     db.collection(`${base}/files`).get(),
     db.collection(`${base}/references`).get(),
     db.collection(`${base}/preferences`).get(),
+    db.doc("settings/memory").get().catch(() => null),
   ]);
   const rows = <T,>(s: { docs: { id: string; data(): Record<string, unknown> | undefined }[] }) => s.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as T);
   return {
@@ -32,5 +33,6 @@ export async function loadKnowledge(db: NonNullable<import("./platform").Platfor
     references: rows<Reference>(references),
     preferences: rows<Preference>(preferences),
     history: allContents.filter((c) => c.clientId === client.id),
+    agencyLessons: ((memory?.data() as { lessons?: import("./audit").AgencyLesson[] } | undefined)?.lessons ?? []),
   };
 }

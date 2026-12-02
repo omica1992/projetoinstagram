@@ -168,7 +168,8 @@ async function fontCss(html: string, files: ClientFile[]): Promise<string> {
   const rules: string[] = [];
   const brand = files.filter((f) => f.kind === "FONT" && f.fontFamily);
   for (const face of usedFaces(html)) {
-    const own = brand.filter((f) => f.fontFamily!.toLowerCase() === face.family.toLowerCase());
+    const nf = (x: string) => x.toLowerCase().replace(/family|regular|font/g, "").replace(/[^a-z0-9]/g, "");
+    const own = brand.filter((f) => nf(f.fontFamily!) === nf(face.family));
     if (own.length) {
       const pick = own.filter((f) => (f.fontStyle === "italic") === face.italic).sort((a, b) => Math.abs((a.fontWeight ?? 400) - face.weight) - Math.abs((b.fontWeight ?? 400) - face.weight))[0] ?? own[0];
       const data = await dataUrlOf(pick.url);

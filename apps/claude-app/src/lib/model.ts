@@ -39,7 +39,7 @@ export interface Reference {
   id: string; type: "IMAGE" | "VIDEO" | "POST_LINK" | "DESIGN" | "COPY" | "CAMPAIGN"; title: string; url?: string; fileUrl?: string; fileMime?: string; fileAssetId?: string; fileName?: string;
   content?: string; theme?: string; format?: string; style?: string; notes?: string; createdAt: string; updatedAt?: string;
 }
-export interface Preference { id: string; category: string; statement: string; source: "FEEDBACK" | "MANUAL"; weight: number; active: boolean; createdAt: string }
+export interface Preference { id: string; category: string; statement: string; source: "FEEDBACK" | "MANUAL" | "AUDIT"; weight: number; active: boolean; createdAt: string }
 
 export interface PlanEvent { date: string; title: string; relevance?: string }
 export interface Strategy {
@@ -69,7 +69,7 @@ export interface Approval { at: string; by: string | null; decision: "APPROVED" 
 export interface Content {
   id: string; clientId: string; planId?: string | null; status: ContentStatus; title: string; theme?: string; date?: string | null;
   format: Format; objective?: string; funnelStage?: Funnel; contentType?: string; priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
-  assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string; appliedAt?: string } | null;
+  assigneeId?: string | null; body: ContentBody; copy?: Copy | null; review?: { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[]; at: string; appliedAt?: string; firstScore?: number; rounds?: number } | null;
   archivedAt?: string | null; archivedFrom?: ContentStatus | null;
   designs?: Design[] | null; designAt?: string | null;
   /** Comentários por imagem enviados ao Claude (pedido de ajuste e resultado) */
@@ -77,7 +77,7 @@ export interface Content {
   /** Conceito de direção de arte do último design (estilo, ideia) — usado para variar entre posts */
   designConcept?: { style: string; idea: string } | null;
   /** Design criado no Canva a partir deste post (link de edição) */
-  canva?: { designId: string; url: string; at: string; by: string | null; brandKitId?: string | null; photos?: { id: string; author: string; authorUrl?: string; pageUrl?: string; description?: string }[] } | null; designReview?: { score: number; summary: string } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
+  canva?: { designId: string; url: string; at: string; by: string | null; brandKitId?: string | null; photos?: { id: string; author: string; authorUrl?: string; pageUrl?: string; description?: string }[] } | null; designReview?: { score: number; summary: string; firstScore?: number; rounds?: number; issues?: string[] } | null; designHistory?: { at: string; note: string; designs: Design[] }[] | null; publishedAt?: string | null; publishedUrl?: string | null;
   versions?: Version[]; comments?: Comment[]; approvals?: Approval[]; position?: number; createdAt: string; updatedAt?: string;
 }
 

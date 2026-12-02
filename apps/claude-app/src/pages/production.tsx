@@ -1,7 +1,8 @@
 import { FORMAT_LABELS, FUNNEL_LABELS } from "@mibia/core/planning-base";
 import { KANBAN_COLUMNS, statusAfterEdit, validateMove, isApprovedState } from "@mibia/core/workflow";
 import { useApp } from "../app";
-import { applyReviewFixes, generateCopy, generateDesign, reviewContent } from "../lib/ai";
+import { applyReviewFixes, generateCopyAudited, generateDesign, reviewContent } from "../lib/ai";
+import { recordLessons } from "../lib/audit";
 import { loadBrandFonts, type FontCatalog } from "../lib/design";
 import { audit, clean, newId, now } from "../lib/data";
 import { loadKnowledge } from "../lib/knowledge";
@@ -136,7 +137,8 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
           if (!fontCache.has(c.clientId)) fontCache.set(c.clientId, await loadBrandFonts(k.client.brand ?? {}, k.files.filter((f) => f.kind === "FONT")));
           // O Claude olha as fotos do banco/Drive e escolhe as do post antes de criar
           const photos = await bringDriveImages(p, k, "", { title: c.title, theme: c.theme, hook: c.body?.hook, format: c.format }).catch(() => ({ knowledge: k, note: "", imported: 0 }));
-          const { designs, review, concept } = await generateDesign(p.sample, skills.data, photos.knowledge, c, c.copy!, fontCache.get(c.clientId)!, photos.note);
+          const { designs, review, concept, lessons } = await generateDesign(p.sample, skills.data, photos.knowledge, c, c.copy!, fontCache.get(c.clientId)!, photos.note);
+          if (lessons?.length) await recordLessons(p, photos.knowledge, lessons, "design").catch(() => 0);
           await ref.update(clean({ designs, designAt: now(), status: "DESIGN", updatedAt: now(), designReview: review ?? null, designConcept: concept ? { style: String(concept.style ?? ""), idea: String(concept.idea ?? "") } : null }));
         } else if (kind === "approve") {
           await ref.update(clean({ status: "APPROVED", approvals: [...(c.approvals ?? []), { at: now(), by: p.userId, decision: "APPROVED" }], updatedAt: now() }));
@@ -163,10 +165,13 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
     if (!client) throw new Error("Cliente não encontrado.");
     return loadKnowledge(p.db!, client, contents.data);
   }
-  async function generateForCard(c: Content) {
+  /** Texto com auditoria: só entrega depois de passar pelas regras (ou de esgotar as correções); os erros da 1ª versão viram lição. */
+  async function generateForCard(c: Content, onStep?: (s: string) => void) {
     const knowledge = await knowledgeFor(c.clientId);
-    const copy = await generateCopy(p.sample!, skills.data, knowledge, c);
-    await saveCopy(c, copy, "AI", "Copy gerada pelo Claude");
+    const r = await generateCopyAudited(p.sample!, skills.data, knowledge, c, "", onStep);
+    await saveCopy(c, r.copy, "AI", r.review.rounds ? `Copy gerada pelo Claude e corrigida pela auditoria (nota ${r.review.firstScore} → ${r.review.score})` : "Copy gerada pelo Claude");
+    await p.db!.doc(`contents/${c.id}`).update(clean({ review: { ...r.review, at: now() } }));
+    if (r.lessons.length) { onStep?.("Registrando lições na memória…"); await recordLessons(p, knowledge, r.lessons, "copy").catch(() => 0); }
   }
   async function saveCopy(c: Content, copy: Copy, source: "AI" | "HUMAN", note: string) {
     const prev = c.versions ?? [];
@@ -307,7 +312,7 @@ export function ProductionPage({ openId }: { openId?: string } = {}) {
 }
 
 function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, knowledgeFor }: {
-  nav?: ModalNav; content: Content; onClose: () => void; onMove: (c: Content, to: ContentStatus) => Promise<void>; onGenerate: (c: Content) => Promise<void>;
+  nav?: ModalNav; content: Content; onClose: () => void; onMove: (c: Content, to: ContentStatus) => Promise<void>; onGenerate: (c: Content, onStep?: (s: string) => void) => Promise<void>;
   onSaveCopy: (c: Content, copy: Copy, source: "AI" | "HUMAN", note: string) => Promise<void>; knowledgeFor: (clientId: string) => Promise<ClientKnowledge>;
 }) {
   const { p, clients, skills, name, go } = useApp();
@@ -331,7 +336,7 @@ function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, k
   function generate() {
     void runJob({ label: `Texto: ${c.title}`, kind: "copy", target: c.id, href: `producao-${c.id}` }, async (step) => {
       step("Claude escrevendo o texto…");
-      try { await onGenerate(c); return "Copy gerada."; } catch (e) { throw new Error(sampleErrorMessage(e)); }
+      try { await onGenerate(c, step); return "Copy gerada e auditada."; } catch (e) { throw new Error(sampleErrorMessage(e)); }
     });
   }
   const jobsNow = useJobs();
@@ -341,7 +346,7 @@ function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, k
     setBusy("rev");
     try {
       const k = await knowledgeFor(c.clientId);
-      const r = await reviewContent(p.sample!, skills.data, k, { ...c, copy });
+      const r = await reviewContent(p.sample!, skills.data, k, c, copy);
       await ref.update(clean({ review: { ...r, at: now() } }));
     } catch (e) { toast.err(sampleErrorMessage(e)); } finally { setBusy(null); }
   }
@@ -554,7 +559,7 @@ function CardModal({ content: c, nav, onClose, onMove, onGenerate, onSaveCopy, k
             <Card title="Revisão do Claude" actions={<Button small busy={busy === "rev"} onClick={review}>{c.review ? "Revisar de novo" : "Revisar"}</Button>}>
               {c.review ? (
                 <div className="stack-sm small">
-                  <p><strong>{c.review.score}/10</strong> {c.review.approved ? <Badge tone="good">sem bloqueios</Badge> : <Badge tone="bad">com bloqueios</Badge>}</p>
+                  <p><strong>Nota final {c.review.score}/10</strong> {c.review.approved ? <Badge tone="good">aprovado na auditoria</Badge> : <Badge tone="bad">pendências</Badge>}{c.review.firstScore != null && c.review.rounds ? <span className="muted"> · 1ª versão {c.review.firstScore}/10, corrigida em {c.review.rounds} rodada(s)</span> : null}</p>
                   {c.review.issues.length === 0 ? <p className="muted">Nada a corrigir.</p> : <ReviewFixes key={c.review.at} content={c} copy={copy} knowledgeFor={knowledgeFor} onApplied={(next, n) => onSaveCopy(c, next, "AI", `Revisão: ${n} correção(ões) aprovada(s) aplicada(s)`)} />}
                 </div>
               ) : <p className="small muted">Peça uma revisão de marca, tom e palavras proibidas antes de validar.</p>}

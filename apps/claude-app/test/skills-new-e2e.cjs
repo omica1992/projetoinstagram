@@ -20,7 +20,7 @@ const fs = require("fs");
   // Antes de publicar, a geração de copy não usa a Skill nova
   await page.evaluate(() => (location.hash = "producao"));
   await page.locator(".kcard-title", { hasText: "Pauta" }).click();
-  await page.click(".actionbar button:has-text('Gerar texto com Claude')"); await page.getByText("Copy gerada.").first().waitFor();
+  await page.click(".actionbar button:has-text('Gerar texto com Claude')"); await page.getByText(/Copy gerada e auditada\./).first().waitFor();
   let pr = await page.evaluate(() => window.__samples[window.__samples.length - 1]);
   if (pr.includes("MÉTODO-GANCHO")) throw new Error("rascunho não deveria entrar na geração");
   step("rascunho não entra nas gerações");

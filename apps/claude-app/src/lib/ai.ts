@@ -1,4 +1,5 @@
 import { generateHtmlDesign } from "./ai-html";
+import { agencyLessonsText, type AgencyLesson } from "./audit";
 import { artTextSpec, artTextsFor, checkCopy, copyCheckSummary, issuesText, type CopyCheck } from "./design-copy";
 import { assignUniqueDates, definedCounts, eligibleDates, enforceFormatCounts, FORMAT_LABELS, FORMATS, isDateInMonth, MONTH_LABELS, type PlanConfig } from "@mibia/core/planning-base";
 import type { SampleFn } from "./platform";
@@ -50,7 +51,20 @@ export interface ClientKnowledge {
   history: Content[];
   references: Reference[];
   files: ClientFile[];
+  /** Lições gerais da agência (auditorias anteriores) */
+  agencyLessons?: AgencyLesson[];
 }
+
+/** Regras do texto — as MESMAS para quem escreve e para quem audita (nota baixa = regra descumprida). */
+export const COPY_RULES = `## Regras do texto (o auditor cobra exatamente estas)
+1. Fatos: use só o que está na base do cliente, documentos e briefing. NUNCA invente nomes (submarcas, produtos, pessoas), números, preços, prazos, prêmios ou depoimentos.
+2. Originalidade: não repita tema, gancho ou título dos conteúdos do histórico recente; traga um ângulo novo.
+3. Coerência: título da pauta, gancho, capa/título da arte e CTA contam a mesma história.
+4. Legenda complementar: aprofunda ou conta a história por trás da peça; não repete o texto da arte/slides/vídeo.
+5. Marca: tom de voz do cliente, palavras recomendadas, nenhuma palavra ou abordagem proibida, restrições respeitadas.
+6. Concretude: nada de afirmações genéricas ou clichês sem base ("cada vez mais", "no cenário atual"); prefira exemplos e benefícios concretos do cliente.
+7. Formato: estrutura completa do formato (todos os slides/cenas/stories), texto da arte curto e legível, CTA claro e possível de cumprir.
+8. Português correto, sem erros de digitação, concordância ou pontuação.`;
 
 /** Contexto do cliente (seção 11.1) — só deste cliente, nunca de outro. */
 export function clientContext(k: ClientKnowledge, opts: { history?: boolean; references?: boolean; files?: boolean } = {}): string {
@@ -78,7 +92,9 @@ export function clientContext(k: ClientKnowledge, opts: { history?: boolean; ref
     line("Estilo fotográfico", b.photographicStyle), line("Diretrizes visuais", b.visualGuidelines),
   ];
   const prefs = k.preferences.filter((x) => x.active).sort((a, z) => z.weight - a.weight).slice(0, 40);
-  if (prefs.length) parts.push("## Preferências aprendidas (siga sempre)", ...prefs.map((x) => `- [${x.category}] ${x.statement}`));
+  if (prefs.length) parts.push("## Preferências e lições aprendidas deste cliente (siga sempre)", ...prefs.map((x) => `- [${x.category}] ${x.statement}`));
+  const lessons = agencyLessonsText(k.agencyLessons);
+  if (lessons) parts.push(lessons);
   const docs = k.files.filter((f) => f.kind === "DOCUMENT" && (f.summary || f.keyFacts?.length));
   if (docs.length) parts.push("## Documentos institucionais", ...docs.map((d) => `### ${d.title}\n${d.summary ?? ""}${d.keyFacts?.length ? "\nFatos-chave:\n" + d.keyFacts.map((f) => `- ${f}`).join("\n") : ""}`));
   if (opts.history !== false && k.history.length) {
@@ -298,7 +314,7 @@ export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge:
   return askJson<Copy>(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, slugs)}\n\n${clientContext(knowledge, { files: true })}\n\n## Tarefa\n` +
     `Produza o conteúdo final desta pauta no formato ${c.format}. Siga o briefing; use imagens do banco do cliente quando fizer sentido (cite os ids em imageIds). ` +
-    `A legenda ("caption") é COMPLEMENTAR: Legenda complementar: aprofunda, contextualiza ou conta a história por trás da peça e conduz ao CTA; NUNCA repete o texto que já está na arte, nos slides ou falado no vídeo. Se o briefing já traz uma legenda, parta dela.` +
+    `${COPY_RULES}\n\nA legenda ("caption") é COMPLEMENTAR: Legenda complementar: aprofunda, contextualiza ou conta a história por trás da peça e conduz ao CTA; NUNCA repete o texto que já está na arte, nos slides ou falado no vídeo. Se o briefing já traz uma legenda, parta dela.` +
     (instruction ? `\nOrientação: ${instruction}` : "") +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, theme: c.theme, date: c.date, objective: c.objective, funnelStage: c.funnelStage, contentType: c.contentType, ...c.body })}` +
     (c.copy ? `\n\n## Versão atual (melhore a partir dela)\n${JSON.stringify(c.copy)}` : "") +
@@ -306,12 +322,42 @@ export async function generateCopy(sample: SampleFn, skills: Skill[], knowledge:
     tierFor(skills, slugs, "default"), signal);
 }
 
-export async function reviewContent(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content) {
-  return askJson<{ score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[] }>(sample,
-    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-reviewer"])}\n\n${clientContext(knowledge)}\n\n## Tarefa\nRevise este conteúdo antes da validação humana. Verifique também se a legenda é complementar (aponte como problema se ela só repete o texto da arte, dos slides ou do vídeo).\n\n` +
-    `${JSON.stringify({ title: c.title, format: c.format, briefing: c.body, copy: c.copy })}\n\n` +
-    `Responda só com JSON: {"score": número 0-10, "approved": boolean, "issues":[{"severity":"blocking"|"suggestion","field": string, "problem": string, "fix": string}]}`,
-    "quick");
+export type ContentReview = { score: number; approved: boolean; issues: { severity: string; field: string; problem: string; fix: string }[] };
+/** Auditoria do texto: só o texto (arte e imagens têm auditoria própria), pelas MESMAS regras de quem escreve. */
+export async function reviewContent(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, copy: Copy | null = c.copy ?? null): Promise<ContentReview> {
+  const r = await askJson<ContentReview>(sample,
+    `${GENERAL_RULES}\n\n${skillsText(skills, ["content-reviewer"])}\n\n${clientContext(knowledge)}\n\n${COPY_RULES}\n\n## Tarefa\nAudite o TEXTO deste conteúdo antes da validação humana, regra por regra. Avalie só o texto: não comente design, imagens, arquivos ou elementos visuais (eles têm auditoria própria). ` +
+    `Cada problema aponta a regra descumprida (field = campo do texto) e traz a correção pronta em "fix". ` +
+    `Nota: 10 = pronto para publicar; 9 = ajustes mínimos; 8 = 1 ou 2 sugestões; 6–7 = problemas que precisam ser corrigidos; abaixo de 6 = regra importante descumprida. Qualquer violação das regras 1, 2 ou 5 é "blocking".\n\n` +
+    `${JSON.stringify({ title: c.title, format: c.format, briefing: c.body, copy })}\n\n` +
+    `Responda só com JSON: {"score": número 0-10, "approved": boolean (true só se não houver blocking e a nota for 8.5 ou mais), "issues":[{"severity":"blocking"|"suggestion","field": string, "problem": string, "fix": string}]}`,
+    "default");
+  const issues = Array.isArray(r?.issues) ? r.issues.filter((i) => i && i.problem) : [];
+  const score = Math.max(0, Math.min(10, Number(r?.score) || 0));
+  return { score, issues, approved: score >= 8.5 && !issues.some((i) => i.severity === "blocking") };
+}
+
+/**
+ * Texto com auditoria antes da entrega: escreve, audita pelas mesmas regras e corrige o que o auditor apontar
+ * (até 2 rodadas) — só entrega quando passa (nota ≥ 8,5 sem bloqueios) ou esgota as rodadas.
+ * Devolve também os problemas da 1ª versão, para virarem lição na memória.
+ */
+export async function generateCopyAudited(sample: SampleFn, skills: Skill[], knowledge: ClientKnowledge, c: Content, instruction = "", onStep?: (s: string) => void, signal?: AbortSignal): Promise<{ copy: Copy; review: ContentReview & { firstScore: number; rounds: number }; lessons: string[] }> {
+  onStep?.("Claude escrevendo o texto…");
+  let copy = await generateCopy(sample, skills, knowledge, c, instruction, signal);
+  onStep?.("Auditando o texto…");
+  let review = await reviewContent(sample, skills, knowledge, c, copy);
+  const firstScore = review.score;
+  const lessons = review.issues.map((i) => `[${i.field}] ${i.problem}`);
+  let rounds = 0;
+  while (!review.approved && review.issues.length && rounds < 2) {
+    rounds++;
+    onStep?.(`Corrigindo o que a auditoria apontou (rodada ${rounds})…`);
+    copy = await applyReviewFixes(sample, skills, knowledge, c, copy, review.issues);
+    onStep?.("Auditando de novo…");
+    review = await reviewContent(sample, skills, knowledge, c, copy);
+  }
+  return { copy, review: { ...review, firstScore, rounds }, lessons };
 }
 
 /** Aplica só as correções escolhidas (e editadas) pela equipe a partir da revisão; o resto da copy não muda. */
@@ -319,7 +365,7 @@ export async function applyReviewFixes(sample: SampleFn, skills: Skill[], knowle
   const r = await askJson<Partial<Copy>>(sample,
     `${GENERAL_RULES}\n\n${skillsText(skills, ["copywriter", "content-reviewer"])}\n\n${clientContext(knowledge)}\n\n## Tarefa\n` +
     `Aplique SOMENTE as correções abaixo, aprovadas pela equipe, na copy deste post (${c.format}). Siga a orientação de cada correção como está escrita (a equipe pode ter editado). ` +
-    `Não mude nenhum outro trecho: campos e frases que as correções não tocam ficam idênticos. Mantenha o tom da marca e as palavras proibidas fora.` +
+    `Não mude nenhum outro trecho: campos e frases que as correções não tocam ficam idênticos. Mantenha o tom da marca e as palavras proibidas fora.\n\n${COPY_RULES}` +
     `\n\n## Correções aprovadas\n${fixes.map((x, i) => `${i + 1}. [${x.field}] ${x.problem} → ${x.fix}`).join("\n")}` +
     `\n\n## Briefing\n${JSON.stringify({ title: c.title, ...c.body })}` +
     `\n\n## Copy atual (JSON)\n${JSON.stringify(copy)}` +
@@ -450,7 +496,7 @@ export async function createEventItem(sample: SampleFn, skills: Skill[], knowled
 export interface DesignConcept { style: string; idea: string; focal?: string; composition?: string; imagery?: string; elements?: string[]; depth?: string; typography?: string; slides?: string[]; avoid?: string[] }
 /** Estilos de composição da Diretriz de Direção de Arte (alternados entre os posts do cliente). */
 export const DESIGN_STYLES = ["editorial e sofisticado", "minimalista com impacto", "publicitário e comercial", "fotográfico e conceitual", "tipográfico e experimental", "ilustrativo", "infográfico", "composição em camadas", "recortes e sobreposições"];
-export interface DesignResult { designs: Design[]; review?: { score: number; summary: string }; concept?: DesignConcept | null }
+export interface DesignResult { designs: Design[]; review?: { score: number; summary: string; firstScore?: number; rounds?: number; issues?: string[] }; concept?: DesignConcept | null; lessons?: string[] }
 
 /** Diretor de arte + designer gráfico: monta as peças em camadas editáveis, revisa vendo a arte renderizada e corrige. */
 /** Cria o design do post (motor HTML/CSS, com conceito, revisão renderizada e conferência do texto). */

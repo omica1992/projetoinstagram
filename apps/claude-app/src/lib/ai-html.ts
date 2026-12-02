@@ -3,6 +3,7 @@ import { loadImage, sanitizeDesign, SIZES, visibleBox, type Design, type FontCat
 import { artTextSpec, artTextsFor, checkCopy, copyCheckSummary, issuesText, type CopyCheck } from "./design-copy";
 import { toneLabel, tonesFor } from "./design-quality";
 import { BUNDLED_FONTS, htmlTextBlocks, htmlToPng } from "./html-design";
+import { auditHtml, auditText, fixFontFamilies, type AuditIssue } from "./audit";
 import type { ClientFile, Content, Copy, Skill } from "./model";
 import type { SampleFn } from "./platform";
 
@@ -72,7 +73,7 @@ function textCheck(ctx: Ctx, designs: Design[]): CopyCheck {
 }
 
 const toPieces = (ctx: Ctx, list: { name?: string; html?: string }[], offset = 0): Design[] =>
-  list.filter((p) => p && typeof p.html === "string" && p.html.trim()).map((p, i) => sanitizeDesign({ id: `d${offset + i}`, name: p.name ?? `Peça ${offset + i + 1}`, html: p.html }, ctx.c.format, ctx.knowledge.client.brand ?? {}, ctx.files, offset + i));
+  list.filter((p) => p && typeof p.html === "string" && p.html.trim()).map((p, i) => sanitizeDesign({ id: `d${offset + i}`, name: p.name ?? `Peça ${offset + i + 1}`, html: fixFontFamilies(p.html!, ctx.fonts) }, ctx.c.format, ctx.knowledge.client.brand ?? {}, ctx.files, offset + i));
 
 async function ask<T>(sample: SampleFn, prompt: string, images: Blob[], tier: "quick" | "default" | "complex"): Promise<T> {
   if (!images.length) return (await sample.json(prompt, { modelTier: tier })) as T;
@@ -139,10 +140,13 @@ export async function generateHtmlDesign(sample: SampleFn, skills: Skill[], know
 
   // 3) Revisão com a arte renderizada (até 2 rodadas)
   const rev: { score: number; summary: string }[] = [];
+  let firstMeasured: AuditIssue[] = [];
   if (ctx.maxImgs > 0) {
     for (let round = 1; round <= 2; round++) {
       onStep?.(`Diretor de arte revisando a arte pronta (rodada ${round})…`);
-      const rv = await reviewRound(sample, skills, ctx, designs, concept, textCheck(ctx, designs)).catch((e) => {
+      const measured = await auditHtml(designs, ctx.files, ctx.fonts).catch(() => [] as AuditIssue[]);
+      if (round === 1) firstMeasured = measured;
+      const rv = await reviewRound(sample, skills, ctx, designs, concept, textCheck(ctx, designs), measured).catch((e) => {
         if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
         return null;
       });
@@ -160,13 +164,70 @@ export async function generateHtmlDesign(sample: SampleFn, skills: Skill[], know
     const fixed = await editPieces(sample, skills, ctx, designs, check.issues.map((x) => x.piece), `Corrija SOMENTE estes problemas de texto, mantendo todo o resto idêntico:\n${issuesText(check.issues)}`).catch(() => null);
     if (fixed) { designs = fixed; check = textCheck(ctx, designs); }
   }
+  // 5) Auditoria final (independente): medição + auditor com as regras; não passou → corrige e audita de novo (até 2 vezes)
+  let final = await finalAudit(sample, skills, ctx, designs, concept, onStep);
+  const firstAudit = final;
+  for (let loop = 1; loop <= 2 && !final.passed; loop++) {
+    onStep?.(`Corrigindo o que a auditoria final apontou (rodada ${loop})…`);
+    const pieces = [...new Set(final.issues.map((x) => x.piece))];
+    const fixed = await editPieces(sample, skills, ctx, designs, pieces.length ? pieces : designs.map((_, i) => i),
+      `A auditoria final reprovou a arte. Corrija TODOS estes pontos (mantendo conceito, textos aprovados e o que já está certo):\n${final.issues.map((x) => `- Peça ${x.piece + 1}: ${x.text}`).join("\n")}`).catch(() => null);
+    if (!fixed) break;
+    designs = fixed;
+    final = await finalAudit(sample, skills, ctx, designs, concept, onStep);
+  }
+  check = textCheck(ctx, designs);
   const note = copyCheckSummary(check);
   const summary = [...rev.map((r, i) => (i ? `${i + 1}ª rodada: ${r.summary}` : r.summary)).filter(Boolean), note && `Texto: ${note}`].filter(Boolean).join(" · ");
-  return { designs, concept, ...(summary ? { review: { score: rev[0]?.score ?? 0, summary } } : {}) };
+  // Lições: o que estava errado antes das correções vira memória (cliente e agência)
+  const lessons = [...firstMeasured.map((x) => x.text), ...firstAudit.issues.map((x) => x.text), ...(rev[0]?.summary ? [`Correções que o diretor de arte precisou fazer: ${rev[0].summary}`] : [])];
+  return {
+    designs, concept, lessons,
+    review: { score: final.score, firstScore: rev[0]?.score ?? firstAudit.score, rounds: rev.length, summary: summary || "Sem correções.", issues: final.passed ? [] : final.issues.map((x) => `Peça ${x.piece + 1}: ${x.text}`) },
+  };
+}
+
+/**
+ * Auditoria final de quem não fez a arte: mede (texto cortado, fora, sobreposto, fonte) e o auditor confere as regras
+ * da diretriz com as peças renderizadas. Aprova só com nota ≥ 8,5 e sem problema medido.
+ */
+async function finalAudit(sample: SampleFn, skills: Skill[], ctx: Ctx, designs: Design[], concept: DesignConcept | null, onStep?: (s: string) => void): Promise<{ passed: boolean; score: number; issues: { piece: number; text: string }[] }> {
+  onStep?.("Auditoria final da arte…");
+  const measured = await auditHtml(designs, ctx.files, ctx.fonts).catch(() => [] as AuditIssue[]);
+  const text = textCheck(ctx, designs);
+  const issues: { piece: number; text: string }[] = [...measured.map((x) => ({ piece: x.piece, text: x.text })),
+    ...text.issues.flatMap((x) => [...x.missing.map((t) => ({ piece: x.piece, text: `Falta o texto aprovado “${t}”.` })), ...x.invented.map((t) => ({ piece: x.piece, text: `Texto fora da copy: “${t.slice(0, 60)}”.` }))])];
+  let score = 10;
+  if (ctx.maxImgs > 0) {
+    const per = Math.max(1, Math.min(4, ctx.maxImgs));
+    for (let start = 0; start < designs.length; start += per) {
+      const idx = designs.map((_, i) => i).slice(start, start + per);
+      const renders = (await Promise.all(idx.map((i) => htmlToPng(designs[i] as Required<Design>, ctx.files, { type: "image/jpeg", maxSide: 720 }).catch(() => null)))).filter(Boolean) as Blob[];
+      if (!renders.length) continue;
+      try {
+        const r = await ask<{ score?: number; issues?: { piece: number; problem: string }[] }>(sample,
+          `${GENERAL_RULES}\n\n${skillsText(skills, ["art-director"])}\n\n${clientContext(ctx.knowledge, { history: false, references: true })}\n\n` +
+          `Você é o AUDITOR DE QUALIDADE (não fez esta arte). As imagens anexadas são as peças ${idx.map((i) => i + 1).join(", ")} renderizadas do post "${ctx.c.title}". ` +
+          `Audite regra por regra e só aprove o que está pronto para publicar numa agência premium:\n` +
+          `1. Nada cortado, sobreposto ou saindo da área; margens respeitadas.\n2. Fontes da marca aplicadas (sem fonte reserva visível), hierarquia tipográfica clara.\n3. Só cores da paleta; logo correto, legível e sem distorção.\n4. Contraste e leitura no celular.\n5. Profundidade e acabamento (não é template chapado); ponto focal claro.\n6. Fotos/elementos com função e qualidade; nada inventado ou placeholder.\n7. Aderência ao conceito e às referências; consistência entre peças.\n8. As 7 perguntas da diretriz: chamaria atenção no feed? tem ideia criativa? valoriza a mensagem? imagens bem resolvidas? tipografia com personalidade? marca sem repetição? nível de boa agência?\n` +
+          `Nota: 10 = publicaria agora; 8.5 = mínimo aceitável; abaixo disso, liste o que impede.` +
+          (concept ? `\n\n## Conceito aprovado\n${JSON.stringify(concept)}` : "") +
+          `\n\n## Texto obrigatório por peça\n${artTextSpec(ctx.spec)}` +
+          `\n\nResponda só com JSON: {"score": number (0-10), "issues": [{"piece": number (1 = primeira peça), "problem": string (o que está errado e como corrigir)}]}`,
+          renders, "complex");
+        score = Math.min(score, Math.max(0, Math.min(10, Number(r?.score) || 0)));
+        for (const x of Array.isArray(r?.issues) ? r.issues : []) if (x?.problem) issues.push({ piece: Math.max(0, Math.min(designs.length - 1, Number(x.piece) - 1)), text: String(x.problem) });
+      } catch (e) {
+        if (["not_granted", "rate_limited", "aborted"].includes((e as { code?: string })?.code ?? "")) throw e;
+      }
+    }
+  }
+  if (measured.some((x) => x.kind !== "margem")) score = Math.min(score, 7);
+  return { passed: score >= 8.5 && !issues.some((x) => !/colado na borda/.test(x.text)), score, issues };
 }
 
 /** Uma rodada de revisão: o diretor de arte vê as peças renderizadas e devolve só as que mudou. */
-async function reviewRound(sample: SampleFn, skills: Skill[], ctx: Ctx, designs: Design[], concept: DesignConcept | null, check: CopyCheck) {
+async function reviewRound(sample: SampleFn, skills: Skill[], ctx: Ctx, designs: Design[], concept: DesignConcept | null, check: CopyCheck, measured: AuditIssue[] = []) {
   const per = Math.max(1, Math.min(4, ctx.maxImgs));
   let next = [...designs], changed = false, score = 10, summaries: string[] = [];
   for (let start = 0; start < designs.length; start += per) {
@@ -180,6 +241,7 @@ async function reviewRound(sample: SampleFn, skills: Skill[], ctx: Ctx, designs:
       `\nCRITÉRIO FINAL — se alguma resposta for "não", corrija: chamaria atenção num feed profissional? existe uma ideia criativa? a direção de arte valoriza a mensagem? imagens e elementos bem resolvidos? tipografia com personalidade e hierarquia? respeita a marca sem ficar repetitiva? qualidade de boa agência?` +
       `\nNÃO altere as palavras dos textos (copy aprovada). Devolva o HTML COMPLETO apenas das peças que você corrigir.` +
       (check.issues.length ? `\n\n## Problemas de texto detectados (corrija junto)\n${issuesText(check.issues.filter((x) => idx.includes(x.piece)))}` : "") +
+      (measured.some((x) => idx.includes(x.piece)) ? `\n\n## Problemas MEDIDOS no navegador (corrija obrigatoriamente)\n${auditText(measured.filter((x) => idx.includes(x.piece)))}` : "") +
       `\n\n${HTML_GUIDE(ctx.size.width, ctx.size.height)}` +
       (concept ? `\n\n## Conceito aprovado\n${JSON.stringify(concept)}` : "") +
       `\n\n## Texto obrigatório por peça\n${artTextSpec(ctx.spec)}\n\n## Fontes disponíveis\n${fontsText(ctx.fonts)}\n\n## Banco de imagens e logos\n${ctx.fileList || "(nenhum)"}` +

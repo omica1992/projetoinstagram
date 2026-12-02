@@ -1063,7 +1063,7 @@ function PreferencesTab({ client }: { client: Client }) {
               <li key={x.id} className={"pref" + (x.active ? "" : " pref-off")}>
                 <Badge>{x.category}</Badge>
                 <span className="grow">{x.statement}</span>
-                <span className="tiny muted">{x.source === "FEEDBACK" ? `rejeições: ${x.weight}` : "manual"}</span>
+                <span className="tiny muted">{x.source === "FEEDBACK" ? `rejeições: ${x.weight}` : x.source === "AUDIT" ? `auditoria${x.weight > 1 ? ` ×${x.weight}` : ""}` : "manual"}</span>
                 {p.canWrite && <button className="link small" onClick={() => p.db!.doc(`clients/${client.id}/preferences/${x.id}`).update({ active: !x.active })}>{x.active ? "Desativar" : "Reativar"}</button>}
               </li>
             ))}

@@ -11,7 +11,7 @@ const fs = require("fs");
     await db.doc("clients/c1").set({ name: "Beleg", status: "ACTIVE", profile: {}, brand: {}, createdAt: "2026-01-01" });
     const c = document.createElement("canvas"); c.width = 30; c.height = 30; c.getContext("2d").fillRect(0, 0, 30, 30); const url = c.toDataURL("image/png");
     for (let i = 1; i <= 3; i++) await db.doc("clients/c1/files/f" + i).set({ kind: "IMAGE", title: "THA0" + i, assetId: "", url, mimeType: "image/png", size: 10, aiStatus: "PENDING", tags: [], createdAt: "2026-01-0" + i });
-    await db.doc("contents/p1").set({ clientId: "c1", status: "DESIGN", title: "Lucro", date: "2026-12-05", format: "FEED", body: { hook: "x" }, copy: { headline: "Faturamento não é lucro", artText: "x" }, createdAt: "2026-11-01" });
+    await db.doc("contents/p1").set({ clientId: "c1", status: "DESIGN", title: "Lucro", date: (() => { const d = new Date(); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); })(), format: "FEED", body: { hook: "x" }, copy: { headline: "Faturamento não é lucro", artText: "x" }, createdAt: "2026-11-01" });
     await db.doc("contents/p2").set({ clientId: "c1", status: "COPY", title: "Agenda", date: "2026-12-06", format: "FEED", body: { hook: "y" }, createdAt: "2026-11-01" });
   }, skills);
   await page.evaluate(() => (location.hash = "producao-p1"));

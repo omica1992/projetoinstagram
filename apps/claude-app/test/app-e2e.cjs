@@ -119,7 +119,7 @@ const D = "/tmp/claude-0/e2e";
   await copyCol.locator(".kcard").nth(5).waitFor();
   await copyCol.locator(".kcard-title").first().click();
   await click("button:has-text('Gerar com Claude')");
-  await page.getByText("Copy gerada.").waitFor();
+  await page.getByText(/Copy gerada e auditada\./).waitFor();
   if ((await page.inputValue("#cp-headline")) !== "Chamada do Claude") throw new Error("copy não preenchida");
   await page.selectOption("select[aria-label='Mover para']", "VALIDATION");
   await page.getByRole("button", { name: "Rejeitar" }).waitFor();
